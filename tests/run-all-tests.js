@@ -678,6 +678,116 @@ function rec(dayIdx, width, extra) {
         eq(elements['p-prediksi'].hidden, true);
     });
 
+    console.log('\n== Regression: race condition, leak, & data integrity ==');
+
+    const microFlush = async (n = 8) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
+
+    await test('FirebaseEdgeClient.restart() tidak menggandakan rantai polling', async () => {
+        const s = makeSandbox();
+        s.load('js/firebase-config.js');
+        const FBC = s.win.FirebaseEdgeClient;
+        const pending = [];
+        s.win.setTimeout = fn => { pending.push(fn); return pending.length; };
+        s.win.clearTimeout = () => {};
+        FBC.fetchRows = async () => [];
+        FBC.notifyStatus = () => {};
+        FBC.notifyData = () => {};
+        FBC.liveRecords = [];
+
+        FBC.start();
+        await microFlush();
+        eq(pending.length, 1, 'start() harus menjadwalkan tepat satu siklus berikutnya');
+
+        FBC.restart();
+        await microFlush();
+        eq(pending.length, 2, 'setelah restart hanya rantai lama + rantai baru yang tertunda');
+
+        // Jalankan seluruh callback tertunda sekali: hanya rantai baru (epoch aktif)
+        // yang boleh menjadwalkan penerusnya.
+        const snapshot = pending.splice(0, pending.length);
+        snapshot.forEach(fn => fn());
+        await microFlush();
+        eq(pending.length, 1, 'rantai lama tidak boleh menjadwalkan ulang setelah restart()');
+    });
+
+    await test('rekaman dataset tanpa timestamp tidak direkayasa dengan Date.now()', () => {
+        const s = makeSandbox();
+        s.load('js/firebase-config.js');
+        s.load('js/dataset.js');
+        s.load('js/growth.js');
+        const G = s.win.GrowthStore;
+
+        const n = G.normalizeDatasetRecord({ dataset_id: 'ds_nots', label: 'siap_panen' });
+        eq(n.t, 0, 'timestamp tidak boleh direkayasa menjadi waktu sekarang');
+        eq(n.updated_at, 0);
+
+        G.datasetMap = {};
+        G.ingestDatasetFromRTDB({ ds_nots: { dataset_id: 'ds_nots', label: 'siap_panen', created_at: 1000, updated_at: 1000 } });
+        G.ingestDatasetFromRTDB({ ds_nots: { dataset_id: 'ds_nots', label: 'masa_pertumbuhan' } });
+        eq(G.datasetMap.ds_nots.label, 'siap_panen', 'rekaman tanpa timestamp tidak boleh menimpa rekaman terverifikasi');
+    });
+
+    await test('upload dataset: respons 2xx tanpa rekaman tidak boleh dianggap sukses', async () => {
+        const s = makeSandbox();
+        s.win.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: false, error: 'ditolak server' }) });
+        s.load('js/firebase-config.js');
+        s.load('js/dataset.js');
+        s.load('js/growth.js');
+        const G = s.win.GrowthStore;
+
+        const bytes = new Uint8Array(160);
+        [0xff, 0xd8, 0xff, 0xe0].forEach((b, i) => { bytes[i] = b; });
+        for (let i = 4; i < 160; i++) bytes[i] = i & 0xff;
+
+        const res = await G.uploadDatasetItem({ fileName: 'x.jpg', bytes, width: 320, height: 240, label: 'siap_panen' });
+        eq(res.ok, false, '2xx tanpa rekaman harus dilaporkan gagal');
+        eq(G.datasetRecords().length, 0, 'tidak boleh ada rekaman fiktif yang tersimpan');
+    });
+
+    await test('GrowthStore.start() idempoten & load() tidak boleh tumpang tindih', async () => {
+        const s = makeSandbox();
+        let intervals = 0;
+        s.win.setInterval = () => { intervals++; return intervals; };
+        s.win.fetch = async () => ({ ok: true, status: 200, json: async () => [] });
+        s.load('js/firebase-config.js');
+        s.load('js/dataset.js');
+        s.load('js/growth.js');
+        const G = s.win.GrowthStore;
+
+        G.start();
+        G.start();
+        G.start();
+        eq(intervals, 1, 'start() berulang tidak boleh membuat interval ganda');
+
+        await new Promise(r => setTimeout(r, 20));
+
+        let concurrent = 0;
+        let maxConcurrent = 0;
+        G._loadOnce = async () => {
+            concurrent++;
+            maxConcurrent = Math.max(maxConcurrent, concurrent);
+            await new Promise(r => setTimeout(r, 10));
+            concurrent--;
+        };
+        await Promise.all([G.load(), G.load(), G.load()]);
+        eq(maxConcurrent, 1, 'load() harus menolak eksekusi tumpang tindih');
+        G.stop();
+    });
+
+    await test('anti-leak: kegagalan kamera menghentikan polling status & progress upload disembunyikan', () => {
+        assert(/fail\s*=\s*\(\)\s*=>\s*\{[\s\S]*?clearInterval\(cam\.statusTimer\)/.test(appJs),
+            'handler gagal kamera wajib clearInterval(cam.statusTimer)');
+        assert(/finally\s*\{\s*dsUploading = false;[\s\S]*?progWrap\.hidden = true;/.test(appJs),
+            'progress upload wajib disembunyikan setelah batch selesai');
+    });
+
+    await test('LSTM: pelatihan ganda dicegah & hasil store yang gagal tidak dianggap sukses', () => {
+        assert(/if \(fcTraining\) \{/.test(appJs), 'renderForecast wajib menolak pelatihan saat masih berjalan');
+        assert(/finally \{\s*fcTraining = false;/.test(appJs), 'flag pelatihan wajib direset pada finally');
+        assert(/if \(!res \|\| !res\.ok\) \{\s*throw new Error/.test(appJs),
+            'hasil { ok:false } dari FC.run wajib diperlakukan sebagai kegagalan');
+    });
+
     console.log(`\n${pass} lulus, ${fail} gagal\n`);
     process.exit(fail ? 1 : 0);
 })();

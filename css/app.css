@@ -558,6 +558,8 @@ td.empty-row { text-align: center; color: var(--muted); font-family: var(--font)
 
 .class-list { display: grid; gap: 12px; }
 .class-row { display: grid; gap: 4px; }
+.class-row.is-unavailable { opacity: 0.75; }
+.class-row.is-unavailable .bar span { background: var(--mute-fg); }
 .class-top { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
 .class-top b { font-family: var(--mono); }
 .bar { height: 8px; border-radius: 999px; background: var(--soft); overflow: hidden; }

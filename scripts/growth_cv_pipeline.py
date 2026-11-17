@@ -19,7 +19,6 @@ import os
 import sys
 import json
 import time
-import math
 import tempfile
 import threading
 from datetime import datetime, timezone, timedelta
@@ -191,7 +190,8 @@ class LettuceCVPipeline:
         if bbox and (bbox[2] > bbox[0]):
             x0, y0, x1, y1 = bbox
             draw.rectangle([x0, y0, x1, y1], outline=(59, 130, 246, 200), width=2)
-            draw.text((x0 + 4, max(4, y0 - 14)), f"Lebar: {x1 - x0}px", fill=(59, 130, 246, 240))
+            # Inclusive pixel span (x1 - x0 + 1) must match leaf_width_px in the record.
+            draw.text((x0 + 4, max(4, y0 - 14)), f"Lebar: {x1 - x0 + 1}px", fill=(59, 130, 246, 240))
 
         # Draw contour boundary dots
         for pt in contour_pts:
@@ -220,7 +220,7 @@ class LettuceCVPipeline:
         # 1. Quality Check
         is_valid, quality_status, detail_msg = self.validate_quality(np_img)
 
-        # 2. Central ROI Crop (10% border margin)
+        # 2. Central ROI Crop (8% border margin on each side)
         h, w, _ = np_img.shape
         margin_y = int(h * 0.08)
         margin_x = int(w * 0.08)
@@ -257,8 +257,11 @@ class LettuceCVPipeline:
         if self.use_tmp_only:
             if not callable(artifact_uploader):
                 raise ValueError("artifact_uploader callback is required when use_tmp_only=True")
-            tmp_base = "/tmp" if os.path.isdir("/tmp") else None
-            with tempfile.TemporaryDirectory(dir=tmp_base, prefix="selada_cv_") as tmp_dir:
+            # Use the platform temp directory (honours TMPDIR/TEMP/TMP and verifies
+            # writability) instead of blindly assuming /tmp is writable. On Vercel
+            # this still resolves to /tmp, but on environments where /tmp exists yet
+            # is not writable it now falls back to a usable directory automatically.
+            with tempfile.TemporaryDirectory(prefix="selada_cv_") as tmp_dir:
                 tmp_orig = os.path.join(tmp_dir, orig_filename)
                 tmp_mask = os.path.join(tmp_dir, mask_filename)
                 tmp_overlay = os.path.join(tmp_dir, overlay_filename)
@@ -360,15 +363,34 @@ class LettuceCVPipeline:
                 records = []
                 if os.path.exists(self.meta_file):
                     with open(self.meta_file, "r") as f:
-                        records = json.load(f)
+                        try:
+                            records = json.load(f)
+                        except json.JSONDecodeError as e:
+                            print(f"[LettuceCVPipeline] Corrupt metadata file, refusing to overwrite: {e}", file=sys.stderr)
+                            return
+                if not isinstance(records, list):
+                    records = []
                 records.append(record)
-                with open(self.meta_file, "w") as f:
-                    json.dump(records, f, indent=2)
+                # Atomic write so a crash mid-write can never truncate historical data.
+                meta_dir = os.path.dirname(self.meta_file) or "."
+                fd, tmp_path = tempfile.mkstemp(dir=meta_dir, prefix=".growth_meta_", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w") as f:
+                        json.dump(records, f, indent=2)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_path, self.meta_file)
+                except Exception:
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+                    raise
             except Exception as e:
                 print(f"[LettuceCVPipeline] Failed to append metadata: {e}", file=sys.stderr)
 
 if __name__ == "__main__":
-    print(f"[LettuceCVPipeline] Initializing Computer Vision Engine (Algo: v1.2-exg-otsu)...")
+    print("[LettuceCVPipeline] Initializing Computer Vision Engine (Algo: v1.2-exg-otsu)...")
     pipeline = LettuceCVPipeline()
 
     if len(sys.argv) > 1 and sys.argv[1] not in ("--help", "-h"):
@@ -379,7 +401,7 @@ if __name__ == "__main__":
         if os.path.exists(img_path):
             print(f"[LettuceCVPipeline] Processing genuine captured image: {img_path}")
             res = pipeline.process_image(img_path, plant_id=plant_id, hst_day=hst)
-            print(f"[LettuceCVPipeline] Result:")
+            print("[LettuceCVPipeline] Result:")
             print(f"  - Image ID       : {res['image_id']}")
             print(f"  - Leaf Width     : {res['leaf_width_px']} px")
             print(f"  - Leaf Area      : {res['leaf_area_px']} px²")

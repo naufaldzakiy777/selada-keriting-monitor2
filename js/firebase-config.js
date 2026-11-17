@@ -536,13 +536,17 @@
         // ==============================================================================
         // POLLING ENGINE WITH RACE-CONDITION MUTEX (100% REAL DATA ONLY)
         // ==============================================================================
-        async pollCycle() {
-            if (!this.isPolling) return;
+        async pollCycle(epoch) {
+            // Generation guard: a cycle started before the most recent start()/stop()
+            // must never reschedule itself, otherwise restart() would leak an extra
+            // polling chain on every call (request rate would double each time).
+            if (epoch === undefined) epoch = this._pollEpoch;
+            if (!this.isPolling || epoch !== this._pollEpoch) return;
             const S = configManager.get();
 
             // Prevent polling overlap if previous fetch takes longer than interval
             if (this.isFetching) {
-                this.pollTimer = setTimeout(() => this.pollCycle(), S.poll);
+                this.pollTimer = setTimeout(() => this.pollCycle(epoch), S.poll);
                 return;
             }
 
@@ -598,8 +602,8 @@
                 }
             } finally {
                 this.isFetching = false;
-                if (this.isPolling) {
-                    this.pollTimer = setTimeout(() => this.pollCycle(), S.poll);
+                if (this.isPolling && epoch === this._pollEpoch) {
+                    this.pollTimer = setTimeout(() => this.pollCycle(epoch), S.poll);
                 }
             }
         }
@@ -638,13 +642,16 @@
         start() {
             if (this.isPolling) return;
             this.isPolling = true;
+            this._pollEpoch = (this._pollEpoch || 0) + 1;
             this.notifyStatus('connecting', 'Menghubungkan…');
-            this.pollCycle();
+            this.pollCycle(this._pollEpoch);
         }
 
         stop() {
             this.isPolling = false;
             this.isFetching = false;
+            // Invalidate any in-flight cycle so it cannot schedule a successor.
+            this._pollEpoch = (this._pollEpoch || 0) + 1;
             if (this.pollTimer) {
                 clearTimeout(this.pollTimer);
                 this.pollTimer = null;

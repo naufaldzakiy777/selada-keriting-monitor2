@@ -871,7 +871,11 @@
             if ([raw.image_url, raw.image, raw.mask_url, raw.mask, raw.overlay_url, raw.overlay].some(u => typeof u === 'string' && /^data:/i.test(u.trim()))) {
                 return null;
             }
-            const t = Number(raw.created_at || raw.captured_at || raw.t) || Date.now();
+            // NEVER fabricate a timestamp with Date.now(): an untimestamped record
+            // would always win the `updated_at >= prev.updated_at` merge and would be
+            // sorted as if it were captured now. Use 0 (unknown) instead.
+            const rawT = Number(raw.created_at || raw.captured_at || raw.t);
+            const t = Number.isFinite(rawT) && rawT > 0 ? rawT : 0;
             const width = Number(raw.leaf_width_px !== undefined ? raw.leaf_width_px : raw.width);
             const area = Number(raw.leaf_area_px !== undefined ? raw.leaf_area_px : raw.area);
             const predCls = normClass(raw.cnn_class !== undefined ? raw.cnn_class : raw.cls);
@@ -989,6 +993,18 @@
         }
 
         async load() {
+            // Re-entrancy guard: the 60s refresh timer and explicit GS.load() calls
+            // could otherwise run two full load chains concurrently (last writer wins).
+            if (this._loading) return;
+            this._loading = true;
+            try {
+                await this._loadOnce();
+            } finally {
+                this._loading = false;
+            }
+        }
+
+        async _loadOnce() {
             try {
                 const resp = await fetch(DATA_URL, { cache: 'no-store' });
                 if (resp && resp.ok) {
@@ -1071,8 +1087,16 @@
         }
 
         start() {
+            if (this._refreshTimer) return; // idempotent: never leak a second interval
             this.load();
-            setInterval(() => this.load(), REFRESH_MS);
+            this._refreshTimer = setInterval(() => this.load(), REFRESH_MS);
+        }
+
+        stop() {
+            if (this._refreshTimer) {
+                clearInterval(this._refreshTimer);
+                this._refreshTimer = null;
+            }
         }
 
         /** Citra lolos QC (valid). */
@@ -1461,6 +1485,19 @@
                     try { data = await resp.json(); } catch { data = null; }
                     if (resp.status === 200 && data && data.ok && data.record) {
                         serverRec = data.record;
+                    } else if (resp.status >= 200 && resp.status < 300) {
+                        // The backend API is reachable and answered 2xx but did NOT
+                        // return a persisted record (e.g. {"ok":false}). This is an
+                        // explicit server-side rejection: never fall through to the
+                        // offline fallback, which would fabricate a "success".
+                        return {
+                            ok: false,
+                            status: resp.status,
+                            duplicate: Boolean(data && data.duplicate),
+                            error: (data && data.error)
+                                ? data.error
+                                : `Server tidak mengembalikan rekaman dataset (HTTP ${resp.status})`
+                        };
                     } else if (resp.status === 401 || resp.status === 403 || resp.status === 409 || resp.status === 413 || resp.status === 422) {
                         return {
                             ok: false,

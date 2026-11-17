@@ -31,7 +31,6 @@ Responsibilities:
 import os
 import re
 import sys
-import uuid
 import hmac
 import json
 import time
@@ -56,7 +55,6 @@ from capture import (
     VercelBlobStorage,
     FirebaseRTDBStore,
     compute_fnv1a_hex,
-    sanitize_rtdb_key,
     MIN_PAYLOAD_BYTES,
     MAX_PAYLOAD_BYTES,
     FNV1A_HEX_REGEX,

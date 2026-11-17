@@ -25,7 +25,7 @@ import argparse
 import urllib.request
 import urllib.error
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from io import BytesIO
 from PIL import Image
 
@@ -299,9 +299,9 @@ class LeafGrowthScheduler:
         print("==================================================================")
         print(" SELADA KERITING 42-DAY AUTOMATED GROWTH CAMPAIGN STATUS REPORT   ")
         print("==================================================================")
-        print(f" Timezone           : Asia/Jakarta (WIB, UTC+7)")
+        print(" Timezone           : Asia/Jakarta (WIB, UTC+7)")
         print(f" Daily Window       : {self.cfg['start_time_wib']} - {self.cfg['end_time_wib']} WIB ({60} slots/day)")
-        print(f" Total Campaign Slots: 2,520 opportunities (42 Days x 60 slots)")
+        print(" Total Campaign Slots: 2,520 opportunities (42 Days x 60 slots)")
         print(f" Total Captures Run : {total}")
         print(f" Valid Images Passed: {valid} / {target} target ({pct:.1f}%)")
         print(f" Failed Captures    : {failed}")

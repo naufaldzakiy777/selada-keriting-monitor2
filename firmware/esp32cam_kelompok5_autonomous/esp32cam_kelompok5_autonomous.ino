@@ -56,6 +56,13 @@ static const char WIFI_PASS_DEFAULT[] = "CHANGE_ME_IN_PRODUCTION";
 
 // Server target scheduler Python receiver
 static const char RECEIVER_URL[] = "http://192.168.1.100:8081/api/kelompok5/capture";
+// Optional pre-shared key (PSK). Must match CAPTURE_SHARED_TOKEN on the server.
+// It is REQUIRED when RECEIVER_URL points at a fail-closed endpoint such as the
+// Vercel serverless function POST /api/kelompok5/capture (otherwise every upload
+// is rejected 401 and the camera never confirms a single slot). Leave the string
+// empty to talk to the LAN Python receiver, which does not require a token.
+// Never commit a real production secret to the repository.
+static const char CAPTURE_SHARED_TOKEN[] = "";
 static const char NTP_SERVER[] = "pool.ntp.org";
 static const long WIB_GMT_OFFSET_SEC = 7L * 3600L;
 static const int CAMPAIGN_DAYS = 42;
@@ -433,6 +440,10 @@ static bool uploadFrame(camera_fb_t *fb, const char *slot, time_t epoch, uint16_
   snprintf(checksum, sizeof(checksum), "%08lx", (unsigned long)fnv1a(fb->buf, fb->len));
   http.addHeader("Content-Type", "image/jpeg");
   http.addHeader("X-Kelompok", "Kelompok 5");
+  if (CAPTURE_SHARED_TOKEN[0] != '\0') {
+    // Fail-closed serverless endpoints authenticate via X-Capture-Token.
+    http.addHeader("X-Capture-Token", CAPTURE_SHARED_TOKEN);
+  }
   http.addHeader("X-Slot-Key", slot);
   http.addHeader("X-Captured-At", String((unsigned long long)epoch * 1000ULL));
   http.addHeader("X-HST-Day", String(hst));
@@ -647,6 +658,9 @@ void setup() {
   Serial.begin(115200);
   pinMode(LED_STATUS_GPIO, OUTPUT);
   digitalWrite(LED_STATUS_GPIO, HIGH);
+
+  // Avoid rewriting the nvs.net80211 partition on every reconnect attempt.
+  WiFi.persistent(false);
 
   cameraMutex = xSemaphoreCreateMutex();
 

@@ -124,6 +124,100 @@ class TestLettuceCVPipeline(unittest.TestCase):
         self.assertIsNotNone(rec["leaf_area_mm2"])
         self.assertAlmostEqual(rec["leaf_width_mm"], rec["leaf_width_px"] * 0.5, places=2)
 
+    # ------------------------------------------------------------------
+    # Regression tests: temp-dir portability, atomic metadata, width label
+    # ------------------------------------------------------------------
+    def test_tmp_scratch_uses_platform_tempdir_and_not_hardcoded_slash_tmp(self):
+        """
+        REGRESSION: the serverless scratch directory used to be hard-coded to
+        `/tmp` whenever `/tmp` merely *existed*. On hosts where `/tmp` exists but
+        is not writable (Android/Termux) every capture failed with EACCES, which
+        broke 8 tests in this suite. The pipeline must defer to the platform,
+        TMPDIR-aware temp directory instead.
+        """
+        import tempfile as _tf
+        from unittest import mock
+        import growth_cv_pipeline as gcp
+
+        # 1. Source-level guarantee that the old non-portable fallback is gone.
+        src_path = os.path.join(os.path.dirname(__file__), "..", "scripts", "growth_cv_pipeline.py")
+        with open(src_path, "r", encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn('"/tmp" if os.path.isdir("/tmp")', src)
+
+        # 2. Runtime guarantee: the scratch dir is created under the platform
+        #    temp dir and never via an explicitly forced, non-portable path.
+        seen_kwargs = {}
+        real_td = _tf.TemporaryDirectory
+
+        def _spy(*a, **kw):
+            seen_kwargs.update(kw)
+            return real_td(*a, **kw)
+
+        pipe = LettuceCVPipeline(use_tmp_only=True)
+        img = _create_unit_test_image(width=320, height=240, has_plant=True)
+        with mock.patch.object(gcp.tempfile, "TemporaryDirectory", _spy):
+            rec = pipe.process_image(
+                img,
+                image_id_override="img_tmpdir_regression",
+                artifact_uploader=lambda i, a: {"image_url": "u", "mask_url": "m", "overlay_url": "o"},
+            )
+        self.assertEqual(rec["processing_status"], "COMPLETED")
+        forced_dir = seen_kwargs.get("dir")
+        self.assertTrue(
+            forced_dir is None or os.path.abspath(forced_dir) == os.path.abspath(_tf.gettempdir()),
+            f"scratch dir must follow the platform temp dir, got {forced_dir!r}",
+        )
+        self.assertTrue(os.access(_tf.gettempdir(), os.W_OK))
+
+    def test_metadata_append_preserves_all_history_and_leaves_no_temp_files(self):
+        img = _create_unit_test_image(width=320, height=240, has_plant=True)
+        for i in range(5):
+            self.pipeline.process_image(
+                img,
+                plant_id="SLD-%02d" % i,
+                hst_day=i + 1,
+                timestamp=1700000000000 + i * 1000,
+                image_id_override="img_hist_%02d" % i,
+            )
+        with open(self.temp_meta, "r", encoding="utf-8") as f:
+            records = json.load(f)
+        self.assertEqual([r["image_id"] for r in records],
+                         ["img_hist_%02d" % i for i in range(5)])
+        meta_dir = os.path.dirname(self.temp_meta) or "."
+        leftovers = [n for n in os.listdir(meta_dir) if n.startswith(".growth_meta_")]
+        self.assertEqual(leftovers, [], "atomic metadata write must not leave temp files")
+
+    def test_corrupt_metadata_file_is_never_silently_overwritten(self):
+        corrupt = "{ this is not valid json"
+        with open(self.temp_meta, "w", encoding="utf-8") as f:
+            f.write(corrupt)
+        img = _create_unit_test_image(width=320, height=240, has_plant=True)
+        self.pipeline.process_image(img, plant_id="SLD-01", hst_day=1,
+                                    image_id_override="img_corrupt_meta")
+        with open(self.temp_meta, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), corrupt,
+                             "a corrupt metadata file must be preserved, not truncated")
+
+    def test_overlay_width_label_matches_inclusive_pixel_span(self):
+        """
+        REGRESSION: the overlay used to print `x1 - x0` while the stored
+        `leaf_width_px` is the inclusive span `x1 - x0 + 1`, so the rendered label
+        disagreed with the record.
+        """
+        src_path = os.path.join(os.path.dirname(__file__), "..", "scripts", "growth_cv_pipeline.py")
+        with open(src_path, "r", encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("{x1 - x0}px", src)
+        self.assertIn("{x1 - x0 + 1}px", src)
+
+        # And the stored measurement really is the inclusive span.
+        img = _create_unit_test_image(width=320, height=240, has_plant=True)
+        mask = self.pipeline.segment_vegetation(np.array(img))
+        m = self.pipeline.extract_contour_and_measurements(mask)
+        x0, y0, x1, y1 = m["bbox"]
+        self.assertEqual(m["leaf_width_px"], x1 - x0 + 1)
+
 
 class TestSchedulerDaemon(unittest.TestCase):
     def setUp(self):
@@ -693,7 +787,7 @@ class TestVercelServerlessCaptureUnitMock(unittest.TestCase):
         return hdrs
 
     def test_ephemeral_tmp_cleanup_and_end_to_end_confirmation(self):
-        tmp_base = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+        tmp_base = tempfile.gettempdir()
         before_tmp = {name for name in os.listdir(tmp_base) if name.startswith("selada_cv_")}
 
         status, body = self.ingestor.ingest(
@@ -1506,6 +1600,88 @@ class TestExternalColabCNNInferenceAdapter(unittest.TestCase):
             self.assertIsNotNone(rec["cnn_confidence"])
             self.assertEqual(rec["classified_at"], 1775266200000)
 
+    # ------------------------------------------------------------------
+    # Regression: HDF5 classification-head extraction must be name-agnostic
+    # ------------------------------------------------------------------
+    def _write_dense_h5(self, layer_names):
+        """
+        Builds a minimal valid HDF5 with model_weights/<name>/<name>/{kernel,bias}
+        so we can exercise `_extract_portable_weights_from_keras_or_h5` without
+        depending on the exact layer names used by any particular Colab export.
+        """
+        import io as _io
+        import h5py  # noqa: F401  (caller guarantees availability)
+
+        rng = np.random.RandomState(7)
+        buf = _io.BytesIO()
+        with h5py.File(buf, "w") as hf:
+            mw = hf.create_group("model_weights")
+            for name, k_shape in layer_names:
+                grp = mw.create_group(name)
+                inner = grp.create_group(name)
+                inner.create_dataset("kernel", data=rng.randn(*k_shape).astype(np.float32))
+                inner.create_dataset("bias", data=np.zeros(k_shape[1], dtype=np.float32))
+            mw.create_group("top_level_model_weights")
+        return buf.getvalue()
+
+    def test_h5_dense_head_extraction_is_layer_name_agnostic(self):
+        try:
+            import h5py  # noqa: F401
+        except ImportError:
+            self.skipTest("h5py tidak terpasang (dideklarasikan pada requirements.txt)")
+
+        from scripts.cnn_inference_adapter import CNNModelValidator
+
+        for names in (
+            [("dense_4", (1280, 128)), ("dense_5", (128, 3))],   # real model_selada_v2.h5
+            [("dense", (1280, 128)), ("dense_1", (128, 3))],     # simple Sequential head
+            [("head", (256, 64)), ("logits", (64, 3))],          # fully custom names
+        ):
+            raw = self._write_dense_h5(list(names))
+            weights = CNNModelValidator._extract_portable_weights_from_keras_or_h5(
+                raw, [224, 224, 3], 3
+            )
+            self.assertIsNotNone(weights, f"gagal mengekstrak head untuk {names}")
+            self.assertEqual(weights["kernel"].shape, (names[0][1][0], 3))
+            self.assertEqual(weights["bias"].shape, (3,))
+
+    def test_shipped_model_selada_v2_h5_loads_and_infers_with_h5py(self):
+        """
+        Verifies that the ACTUAL shipped model (models/model_selada_v2.h5) can be
+        registered and used for inference once h5py is present. Without h5py the
+        adapter can only answer `BELUM ADA MODEL`, which is why h5py is a
+        declared requirement.
+        """
+        try:
+            import h5py  # noqa: F401
+        except ImportError:
+            self.skipTest("h5py tidak terpasang (dideklarasikan pada requirements.txt)")
+
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        models_dir = os.path.join(repo_root, "models")
+        model_file = os.path.join(models_dir, "model_selada_v2.h5")
+        if not os.path.isfile(model_file):
+            self.skipTest("models/model_selada_v2.h5 tidak ada")
+        if os.path.getsize(model_file) < 1024:
+            self.skipTest("models/model_selada_v2.h5 tidak lengkap (LFS pointer?)")
+
+        from scripts.cnn_inference_adapter import CNNInferenceAdapter
+
+        adapter = CNNInferenceAdapter(models_dir=models_dir, auto_load=True)
+        self.assertTrue(adapter.is_ready, f"model tidak aktif: {adapter.get_status_dict().get('last_error')}")
+        st = adapter.get_status_dict()
+        self.assertEqual(st["cnn_status"], "AKTIF")
+        self.assertEqual(st["is_test_model"], False)
+        self.assertEqual(st["class_names"], ["siap_panen", "mendekati_panen", "masa_pertumbuhan"])
+
+        img = Image.new("RGB", (320, 240), color=(45, 170, 60))
+        pred = adapter.predict(img, leaf_width_px=140)
+        self.assertIn(pred["cnn_class"], ["siap_panen", "mendekati_panen", "masa_pertumbuhan"])
+        self.assertNotEqual(pred["cnn_class"], "bukan_selada")
+        self.assertIsInstance(pred["cnn_confidence"], float)
+        self.assertGreaterEqual(pred["cnn_confidence"], 0.0)
+        self.assertLessEqual(pred["cnn_confidence"], 1.0)
+        self.assertAlmostEqual(sum(pred["cnn_probabilities"].values()), 1.0, places=2)
 
 
 if __name__ == "__main__":

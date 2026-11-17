@@ -80,6 +80,10 @@ static float currentSoilPct    = NAN;
 static bool  pumpCommand       = false;
 static bool  relayActualState  = false;
 static bool  sensorsValid      = false;
+// Latched after a PUMP_MAX_ON_MS safety cutoff. While latched, the hysteresis
+// evaluator is NOT allowed to re-energize the pump; the latch is only cleared
+// once the substrate has genuinely recovered past HYSTERESIS_WET_PCT.
+static bool  pumpLockout       = false;
 
 // ---------------------- HELPER FUNCTIONS ----------------------
 static float computeMedianSoilPct() {
@@ -136,6 +140,11 @@ static void formatWibTimestamp(char* outBuf, size_t outLen, unsigned long long* 
 // ---------------------- SETUP ----------------------
 void setup() {
   Serial.begin(115200);
+  // Pre-load the output latch to the relay-OFF level BEFORE enabling the pin as
+  // an OUTPUT. The ESP32 GPIO reset state is LOW, which is the active-ON level for
+  // this active-LOW relay module, so pinMode() alone would produce a short pump
+  // glitch at every boot/reset.
+  digitalWrite(PIN_RELAY_PUMP, RELAY_OFF_LEVEL);
   pinMode(PIN_RELAY_PUMP, OUTPUT);
   digitalWrite(PIN_RELAY_PUMP, RELAY_OFF_LEVEL);
   relayActualState = false;
@@ -143,6 +152,10 @@ void setup() {
   analogReadResolution(12);
   dht.begin();
 
+  // Do not persist Wi-Fi credentials in flash on every WiFi.begin(): with a node
+  // that is repeatedly offline the default WIFI_STORAGE_FLASH rewrites the
+  // nvs.net80211 partition on each reconnect, causing needless flash wear.
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   configTime(GMT_OFFSET_SEC, 0, NTP_SERVER);
@@ -164,10 +177,14 @@ void loop() {
     }
   }
 
-  // 2. Safety Cutoff Guard: Matikan pompa jika menyala melebihi batas 120 detik
+  // 2. Safety Cutoff Guard: Matikan pompa jika menyala melebihi batas 120 detik.
+  //    The cutoff is LATCHED (pumpLockout) so the hysteresis stage cannot switch
+  //    the pump straight back on while the soil probe still reads dry, which would
+  //    turn the 120s maximum into an endless ~120s ON / ~2s OFF duty cycle.
   if (relayActualState && (nowMs - pumpTurnedOnAtMs >= PUMP_MAX_ON_MS)) {
-    Serial.println(F("[KELOMPOK-5] SAFETY CUTOFF: Pump exceeded 120s max runtime. Forcing OFF."));
+    Serial.println(F("[KELOMPOK-5] SAFETY CUTOFF: Pump exceeded 120s max runtime. Forcing OFF and latching lockout."));
     pumpCommand = false;
+    pumpLockout = true;
     applyRelayState(false, nowMs);
   }
 
@@ -213,6 +230,21 @@ void loop() {
     }
 
     case FSM_EVAL_HYSTERESIS: {
+      // Honor the latched safety lockout first: while it is set the pump must
+      // stay OFF regardless of how dry the probe reads. The latch releases only
+      // after the substrate has actually recovered past the wet threshold.
+      if (pumpLockout) {
+        if (currentSoilPct > HYSTERESIS_WET_PCT) {
+          pumpLockout = false;
+          Serial.println(F("[KELOMPOK-5] Pump lockout cleared: soil moisture recovered above wet threshold."));
+        } else {
+          pumpCommand = false;
+          applyRelayState(false, nowMs);
+          currentState = FSM_PUSH_RTDB;
+          break;
+        }
+      }
+
       if (currentSoilPct < HYSTERESIS_DRY_PCT) {
         pumpCommand = true;
       } else if (currentSoilPct > HYSTERESIS_WET_PCT) {

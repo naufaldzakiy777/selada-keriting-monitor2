@@ -57,13 +57,21 @@ Konfigurasikan seluruh variabel lingkungan berikut pada **Vercel Dashboard -> Pr
 
 Agar modul ESP32-CAM dapat mengunggah citra secara mandiri ke backend Vercel:
 1. Buka firmware [`firmware/esp32cam_kelompok5_autonomous/esp32cam_kelompok5_autonomous.ino`](file:///storage/emulated/0/Documents/selada-workspace/firmware/esp32cam_kelompok5_autonomous/esp32cam_kelompok5_autonomous.ino).
-2. Perbarui konstanta jaringan dan otentikasi:
+2. Perbarui konstanta jaringan dan otentikasi (nama variabel di bawah ini persis seperti pada sketch):
    ```c
-   const char* WIFI_SSID     = "NAMA_WIFI_ANDA";
-   const char* WIFI_PASS     = "PASSWORD_WIFI_ANDA";
-   const char* VERCEL_HOST   = "proyek-selada.vercel.app";
-   const char* SHARED_TOKEN  = "NILAI_CAPTURE_SHARED_TOKEN_ANDA";
+   // Uplink target: arahkan ke endpoint Vercel HTTPS (bukan IP LAN) bila memakai backend serverless
+   static const char RECEIVER_URL[]          PROGMEM = "https://proyek-selada.vercel.app/api/kelompok5/capture";
+   // PSK wajib: harus identik dengan CAPTURE_SHARED_TOKEN di Environment Variables Vercel.
+   // Tanpa nilai ini endpoint fail-closed akan membalas HTTP 401 untuk SETIAP unggahan.
+   static const char CAPTURE_SHARED_TOKEN[]  PROGMEM = "NILAI_CAPTURE_SHARED_TOKEN_ANDA";
+   // Fallback kredensial Wi-Fi (dipakai hanya bila Preferences/NVS masih kosong; kredensial
+   // utama disimpan melalui portal konfigurasi AP "DAUN KERITING" dan disimpan di NVS).
+   static const char WIFI_SSID_DEFAULT[]     PROGMEM = "NAMA_WIFI_ANDA";
+   static const char WIFI_PASS_DEFAULT[]     PROGMEM = "PASSWORD_WIFI_ANDA";
    ```
+   > **Catatan**: sketch tidak memiliki variabel `VERCEL_HOST` maupun `SHARED_TOKEN`; jangan menambahkannya.
+   > Untuk receiver LAN Python (`scripts/scheduler_daemon.py --receiver`) biarkan
+   > `CAPTURE_SHARED_TOKEN` kosong dan arahkan `RECEIVER_URL` ke alamat IPv4 server LAN.
 3. Lakukan kompilasi dan flash firmware ke ESP32-CAM menggunakan Arduino IDE / ESP-IDF.
 
 ---
@@ -71,5 +79,5 @@ Agar modul ESP32-CAM dapat mengunggah citra secara mandiri ke backend Vercel:
 ## 5. Status Kompatibilitas Model CNN & Serverless Vercel
 
 - **Berkas Model**: Berkas `models/model_selada_v2.h5` (11.5 MB) telah dipaketkan ke dalam repositori bersama `class_names.json`, `metadata.json`, dan `evaluation.json`.
-- **Dependensi Serverless**: Berkas [`requirements.txt`](file:///storage/emulated/0/Documents/selada-workspace/requirements.txt) sengaja dipertahankan ringan (`numpy`, `Pillow`) agar ukuran bundle serverless Vercel tetap **<50 MB**, jauh di bawah batas keras Vercel (250 MB).
-- **Catatan Inferensi Serverless**: Di lingkungan serverless tanpa runtime C++ TensorFlow, adapter Python menjalankan linear classification head projection. Untuk inferensi konvolusi penuh tanpa batas kuota serverless, disarankan menggunakan format terkonversi TFLite (`tflite_runtime`) atau inferensi sisi peramban (*client-side*) via TensorFlow.js.
+- **Dependensi Serverless**: Berkas [`requirements.txt`](file:///storage/emulated/0/Documents/selada-workspace/requirements.txt) sengaja dipertahankan ringan (`numpy`, `Pillow`, `h5py`) agar ukuran bundle serverless Vercel tetap jauh di bawah batas keras Vercel (250 MB). **`h5py` WAJIB ada**: tanpa `h5py` layer klasifikasi (`dense_4`/`dense_5`) pada `model_selada_v2.h5` tidak dapat dibaca dan adapter akan selalu melaporkan `BELUM ADA MODEL`. Runtime C++ TensorFlow tetap opsional.
+- **Catatan Inferensi Serverless**: Di lingkungan serverless tanpa runtime C++ TensorFlow, adapter Python menjalankan linear classification head projection (membaca bobot Dense dari berkas HDF5 melalui `h5py`, lalu mengeksekusi proyeksi affine dengan NumPy). Untuk inferensi konvolusi penuh tanpa batas kuota serverless, disarankan menggunakan format terkonversi TFLite (`tflite_runtime`) atau inferensi sisi peramban (*client-side*) via TensorFlow.js.

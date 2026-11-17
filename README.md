@@ -8,7 +8,7 @@ Sistem telemetri IoT mikroklimat presisi **Kelompok 5**, otomasi irigasi histere
 ### Menjalankan Receiver Foto Wi-Fi (tanpa microSD)
 
 1. Pastikan komputer server dan ESP32-CAM berada pada jaringan Wi-Fi/LAN yang sama.
-2. Instal dependensi Python proyek (terutama Pillow dan OpenCV yang digunakan pipeline CV).
+2. Instal dependensi Python proyek: `pip install -r requirements.txt` (NumPy, Pillow, dan h5py). Pipeline CV ditulis murni dengan NumPy + Pillow (tanpa OpenCV / tanpa dependensi C++ berat); `h5py` diperlukan untuk membaca bobot layer klasifikasi `model_selada_v2.h5`.
 3. Jalankan receiver dari root repository:
 
    ```bash

@@ -1,2 +1,8 @@
 numpy>=1.26.0,<3.0.0
 Pillow>=10.2.0,<14.0.0
+# h5py is REQUIRED to read the Dense/classification-head weights out of
+# models/model_selada_v2.h5. Without it the CNN Inference Adapter cannot build
+# the portable NumPy runner and every record is honestly reported as
+# "BELUM ADA MODEL". (TensorFlow itself stays optional: when installed, the
+# adapter loads the full model instead of the portable linear-head projection.)
+h5py>=3.10.0,<4.0.0

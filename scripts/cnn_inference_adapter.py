@@ -759,29 +759,55 @@ class CNNModelValidator:
                 return portable
             try:
                 import h5py
+            except ImportError:
+                # h5py is a declared runtime requirement (see requirements.txt);
+                # without it the classification head cannot be read at all.
+                return None
+            try:
                 with h5py.File(io.BytesIO(bin_bytes), "r") as hf:
-                    if "model_weights" in hf:
-                        mw = hf["model_weights"]
-                        if "dense_5" in mw and "dense_4" in mw:
-                            d5 = mw["dense_5"]["dense_5"]
-                            d4 = mw["dense_4"]["dense_4"]
-                            d5_k = np.array(d5["kernel"], dtype=np.float32)
-                            d5_b = np.array(d5["bias"], dtype=np.float32)
-                            d4_k = np.array(d4["kernel"], dtype=np.float32)
-                            d4_b = np.array(d4["bias"], dtype=np.float32)
-                            if d5_k.shape[-1] == num_classes and d5_b.shape[0] == num_classes:
-                                k_comb = np.matmul(d4_k, d5_k)
-                                b_comb = np.matmul(d4_b, d5_k) + d5_b
-                                return {"kernel": k_comb, "bias": b_comb}
-                        elif "dense_5" in mw:
-                            d5 = mw["dense_5"]["dense_5"]
-                            d5_k = np.array(d5["kernel"], dtype=np.float32)
-                            d5_b = np.array(d5["bias"], dtype=np.float32)
-                            if d5_k.shape[-1] == num_classes and d5_b.shape[0] == num_classes:
-                                return {"kernel": d5_k, "bias": d5_b}
+                    weights_root = hf.get("model_weights")
+                    if weights_root is None:
+                        return None
+
+                    # Collect every Dense-like layer (has a 2D `kernel` + vector `bias`).
+                    # Layer names are NOT assumed: Keras names them dense/dense_1/... or
+                    # dense_4/dense_5 depending on the transfer-learning topology.
+                    dense_layers = []
+                    for layer_name in weights_root:
+                        if str(layer_name).startswith("top_level"):
+                            continue
+                        grp = weights_root[layer_name]
+                        inner = grp[layer_name] if (isinstance(grp, h5py.Group) and layer_name in grp) else grp
+                        if not isinstance(inner, h5py.Group) or "kernel" not in inner or "bias" not in inner:
+                            continue
+                        k = np.array(inner["kernel"], dtype=np.float32)
+                        b = np.array(inner["bias"], dtype=np.float32).reshape(-1)
+                        if k.ndim == 2 and b.shape[0] == k.shape[1] and np.all(np.isfinite(k)) and np.all(np.isfinite(b)):
+                            dense_layers.append((str(layer_name), k, b))
+
+                    if not dense_layers:
+                        return None
+
+                    # Final classifier = the head whose output width equals num_classes.
+                    finals = [d for d in dense_layers if d[1].shape[1] == num_classes]
+                    if not finals:
+                        return None
+                    final = sorted(finals, key=lambda d: d[0])[-1]
+                    _, f_k, f_b = final
+
+                    # Preceding hidden Dense layer = one whose output width feeds the
+                    # final layer. Collapse both into a single affine projection.
+                    hiddens = [
+                        d for d in dense_layers
+                        if d[0] != final[0] and d[1].shape[1] == f_k.shape[0] and d[1].shape[0] >= f_k.shape[0]
+                    ]
+                    if hiddens:
+                        hidden = sorted(hiddens, key=lambda d: (int(d[1].shape[0]), d[0]))[-1]
+                        _, h_k, h_b = hidden
+                        return {"kernel": np.matmul(h_k, f_k), "bias": np.matmul(h_b, f_k) + f_b}
+                    return {"kernel": f_k, "bias": f_b}
             except Exception:
-                pass
-            return None
+                return None
         if not zipfile.is_zipfile(io.BytesIO(bin_bytes)):
             return None
         try:

@@ -544,6 +544,7 @@
     // ======================================================================
     const cam = { running: false, mode: 'stream', timer: null, statusTimer: null, node: null };
     let dsQueue = [];
+    let dsUploading = false;
     let galPage = 1;
 
     function renderCamNodeMeta() {
@@ -599,7 +600,9 @@
     function camStop(msg) {
         cam.running = false;
         clearTimeout(cam.timer);
+        cam.timer = null;
         clearInterval(cam.statusTimer);
+        cam.statusTimer = null;
         const img = $('#camImg');
         img.onload = null;
         img.onerror = null;
@@ -640,6 +643,11 @@
             if (!cam.running) return;
             cam.running = false;
             clearTimeout(cam.timer);
+            cam.timer = null;
+            // Stop the 15s node-status poll as well; otherwise it keeps running
+            // forever across page switches because #camOff is now hidden.
+            clearInterval(cam.statusTimer);
+            cam.statusTimer = null;
             $('#camOff').hidden = true;
             $('#camGo').hidden = false;
             setBadge($('#camBadge'), 'Gagal', 'err');
@@ -745,7 +753,7 @@
                 val.textContent = `${count} (${pct}%)${widthInfo}`;
             } else {
                 val.textContent = 'Elemen UI informatif (belum tersedia pada model_selada_v2.h5)';
-                val.style.color = 'var(--text-muted)';
+                val.style.color = 'var(--muted)';
                 val.style.fontWeight = '400';
                 val.style.fontSize = '.78rem';
             }
@@ -855,7 +863,9 @@
         barEl.hidden = false;
         const validCount = dsQueue.filter(it => it.validation && it.validation.ok).length;
         cntEl.textContent = `${dsQueue.length} file dipilih (${validCount} siap diunggah, ${dsQueue.length - validCount} ditolak)`;
-        if (btnUp) btnUp.disabled = validCount === 0;
+        // Never re-enable while a batch upload is in flight (GS.onChange can call
+        // this mid-batch, which would otherwise allow a second concurrent batch).
+        if (btnUp) btnUp.disabled = dsUploading || validCount === 0;
 
         dsQueue.forEach((item, idx) => {
             const card = document.createElement('div');
@@ -1015,15 +1025,22 @@
         const progTxt = $('#dsProgressText');
         const btnUp = $('#dsBtnUpload');
         if (progWrap) progWrap.hidden = false;
+        dsUploading = true;
         if (btnUp) btnUp.disabled = true;
 
-        const batchRes = await GS.uploadDatasetBatch(validItems, {
-            token,
-            onProgress(p) {
-                if (progBar) progBar.style.width = p.percent + '%';
-                if (progTxt) progTxt.textContent = `Mengunggah (${p.completed}/${p.total}): ${p.fileName} (${p.percent}%)`;
-            }
-        });
+        let batchRes;
+        try {
+            batchRes = await GS.uploadDatasetBatch(validItems, {
+                token,
+                onProgress(p) {
+                    if (progBar) progBar.style.width = p.percent + '%';
+                    if (progTxt) progTxt.textContent = `Mengunggah (${p.completed}/${p.total}): ${p.fileName} (${p.percent}%)`;
+                }
+            });
+        } finally {
+            dsUploading = false;
+            if (progWrap) progWrap.hidden = true;
+        }
 
         // Hapus item yang berhasil diunggah dari antrean
         const uploadedHashes = new Set(
@@ -1395,6 +1412,7 @@
     // ======================================================================
     let fcToken = 0;
     let fcSig = '';
+    let fcTraining = false;
 
     function renderForecastCards(list) {
         const wrap = $('#fcCards');
@@ -1478,6 +1496,14 @@
             return;
         }
 
+        // Never launch a second LSTM training while one is already in flight: each
+        // pass is a full 160-epoch in-browser training. Re-navigation used to start
+        // a duplicate run because `lastForecast` is only assigned after `await`.
+        if (fcTraining) {
+            if (btnRetrain) btnRetrain.disabled = true;
+            return;
+        }
+
         const token = ++fcToken;
         fcSig = sig;
         if (btnRetrain) btnRetrain.disabled = true;
@@ -1487,9 +1513,13 @@
         renderForecastCards(null);
         drawForecastChart(null, daily);
 
+        fcTraining = true;
         try {
             const res = await FC.run(daily);
             if (token !== fcToken) return;
+            if (!res || !res.ok) {
+                throw new Error((res && res.error) ? res.error : 'Pelatihan LSTM tidak menghasilkan prediksi');
+            }
             lastForecast = res;
             if (btnRetrain) btnRetrain.disabled = false;
             $('#fcProgressWrap').hidden = true;
@@ -1507,6 +1537,8 @@
             setBadge($('#fcBadge'), 'Gagal', 'err');
             $('#fcProgressWrap').hidden = true;
             $('#fcMeta').textContent = 'Prediksi gagal: ' + (err && err.message ? err.message : 'kesalahan tidak diketahui');
+        } finally {
+            fcTraining = false;
         }
     }
 
