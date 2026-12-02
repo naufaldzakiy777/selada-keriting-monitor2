@@ -872,6 +872,126 @@ function rec(dayIdx, width, extra) {
         assert(css.includes('min-height: 44px;'), 'target sentuh kontrol wajib >= 44px');
         assert(css.includes('@media (prefers-reduced-motion: reduce)'), 'CSS wajib menghormati prefers-reduced-motion');
         assert(css.includes('@media (forced-colors: active)'), 'CSS wajib mendukung forced-colors');
+        assert(!html.includes('Colab'), 'index.html bagian kamera tidak boleh memuat teks referensi Colab');
+    });
+
+    await test('CNN: aktivasi model pasca-hidrasi RTDB wajib memicu onChange & reload=1 diteruskan', async () => {
+        const s = makeSandbox();
+        let seenReloadUrl = '';
+        s.win.fetch = async (url) => {
+            if (url.includes('action=model_status')) {
+                seenReloadUrl = url;
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        model: {
+                            available: true,
+                            cnn_status: 'AKTIF',
+                            model_version: 'v2.0.0',
+                            architecture: 'MobileNetV2',
+                            format: 'h5',
+                            binary_file: 'model_selada_v2.h5',
+                            class_names: ['siap_panen', 'mendekati_panen', 'masa_pertumbuhan'],
+                            input_shape: [224, 224, 3],
+                            preprocessing: { color_mode: 'RGB', resize_mode: 'bilinear', normalization: 'mobilenet_v2_-1_1' },
+                            evaluation: { accuracy: 0.94, precision_macro: 0.94, recall_macro: 0.94, f1_macro: 0.94 }
+                        }
+                    })
+                };
+            }
+            if (url === '/api/kelompok5/dataset') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        records: [],
+                        cnn_model: {
+                            available: true,
+                            cnn_status: 'AKTIF',
+                            model_version: 'v2.0.0',
+                            architecture: 'MobileNetV2',
+                            format: 'h5',
+                            binary_file: 'model_selada_v2.h5',
+                            class_names: ['siap_panen', 'mendekati_panen', 'masa_pertumbuhan'],
+                            input_shape: [224, 224, 3],
+                            preprocessing: { color_mode: 'RGB', resize_mode: 'bilinear', normalization: 'mobilenet_v2_-1_1' },
+                            evaluation: { accuracy: 0.94, precision_macro: 0.94, recall_macro: 0.94, f1_macro: 0.94 }
+                        }
+                    })
+                };
+            }
+            return { ok: false, status: 404, json: async () => ({}) };
+        };
+        s.load('js/firebase-config.js');
+        s.load('js/dataset.js');
+        s.load('js/growth.js');
+        const G = s.win.GrowthStore;
+        // Simulasikan RTDB hydration lebih dulu (0 rekaman -> sig awal "0:#@none:")
+        G.ingestFromRTDB({});
+        let notifiedWithModel = false;
+        G.onChange(() => {
+            if (G.getModelStatus().available && G.getModelStatus().model_version === 'v2.0.0') {
+                notifiedWithModel = true;
+            }
+        });
+        await G.load();
+        eq(notifiedWithModel, true, 'onChange wajib terpanggil saat activeModel aktif walau jumlah rekaman tetap 0');
+        await G.loadModelFromModelsDir(null, { forceReload: true });
+        assert(seenReloadUrl.includes('reload=1'), 'forceReload wajib mengirim query reload=1: ' + seenReloadUrl);
+    });
+
+    await test('Kamera: isValidCameraHost menolak IPv4 & port tidak valid serta snapshot batal saat pindah halaman', () => {
+        const s = makeSandbox();
+        s.load('js/firebase-config.js');
+        const Sec = s.win.SecurityUtils;
+        eq(Sec.isValidCameraHost('999.999.999.999'), null, 'IPv4 oktet > 255 wajib ditolak');
+        eq(Sec.isValidCameraHost('192.168.1.300'), null, 'IPv4 192.168.1.300 wajib ditolak');
+        eq(Sec.isValidCameraHost('192.168.1.50:99999'), null, 'port > 65535 wajib ditolak');
+        eq(Sec.isValidCameraHost('192.168.1.50:0'), null, 'port 0 wajib ditolak');
+        eq(Sec.isValidCameraHost('192.168.1.50:8080'), '192.168.1.50:8080');
+        eq(Sec.isValidCameraHost('esp32cam.local'), 'esp32cam.local');
+    });
+
+    await test('LSTM: disposal tensor saat error & penolakan output/loss NaN', async () => {
+        const s = makeSandbox();
+        let disposedCount = 0;
+        const makeDisposable = (vals) => ({
+            dataSync: () => vals,
+            dispose: () => { disposedCount++; }
+        });
+        s.win.tf = {
+            tensor3d: () => makeDisposable([0.5]),
+            tensor2d: () => makeDisposable([0.5]),
+            train: { adam: () => ({}) },
+            layers: { lstm: () => ({}), dense: () => ({}) },
+            sequential: () => ({
+                add: () => {},
+                compile: () => {},
+                fit: async () => ({ history: { loss: [NaN] } }),
+                predict: () => makeDisposable([NaN]),
+                dispose: () => { disposedCount++; }
+            })
+        };
+        s.load('js/forecast.js');
+        const baseT = Date.parse('2026-11-01T00:00:00Z');
+        const daily = Array.from({ length: 8 }, (_, i) => ({
+            day: `2026-11-0${i + 1}`,
+            t: baseT + i * 86400000,
+            width: 50 + i * 5,
+            stage: null,
+            n: 2
+        }));
+        let errMsg = '';
+        try {
+            await s.win.Forecast.run(daily);
+        } catch (err) {
+            errMsg = err && err.message ? err.message : String(err);
+        }
+        assert(errMsg.includes('NaN'), 'loss NaN wajib ditolak: ' + errMsg);
+        assert(disposedCount >= 3, 'X, Y, dan model wajib di-dispose di finally: ' + disposedCount);
     });
 
     console.log(`\n${pass} lulus, ${fail} gagal\n`);

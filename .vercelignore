@@ -1,0 +1,4 @@
+tests/
+firmware/
+__pycache__/
+*.log

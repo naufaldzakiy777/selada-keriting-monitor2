@@ -436,7 +436,7 @@
         if (!modelVersion) return { ok: false, stage: 'architecture', error: 'metadata.json wajib memiliki model_version' };
         if (!architecture) return { ok: false, stage: 'architecture', error: 'metadata.json wajib memiliki architecture' };
         if (!CNN_SPEC.supportedFormats.includes(format)) {
-            return { ok: false, stage: 'architecture', error: `Format model '${format}' tidak didukung (wajib 'tflite' atau 'keras')` };
+            return { ok: false, stage: 'architecture', error: `Format model '${format}' tidak didukung (wajib 'h5', 'keras', atau 'tflite')` };
         }
         if (trainingSource !== 'google_colab') {
             return { ok: false, stage: 'architecture', error: `Sumber training '${trainingSource}' ditolak (wajib 'google_colab')` };
@@ -727,7 +727,8 @@
             if (!fetchFn) return this.getModelStatus();
             if (!opts.skipApiStatus) {
                 try {
-                    const apiResp = await fetchFn(`${DATASET_API_URL}?action=model_status`, { cache: 'no-store' });
+                    const reloadParam = opts.forceReload ? '&reload=1' : '';
+                    const apiResp = await fetchFn(`${DATASET_API_URL}?action=model_status${reloadParam}`, { cache: 'no-store' });
                     if (apiResp && apiResp.ok) {
                         const apiData = await apiResp.json();
                         if (apiData && apiData.ok && apiData.model && apiData.model.available) {
@@ -931,7 +932,10 @@
                 const d = this.datasetMap[k];
                 return k + ':' + d.label + ':' + d.updated_at;
             }).join('|');
-            const sig = rows.length + ':' + (last ? last.t + ':' + last.cls + ':' + last.width : '') + '#' + dsSig;
+            const modelSig = this.activeModel
+                ? `${this.activeModel.status || ''}:${this.activeModel.model_version || ''}:${this.activeModel.is_test_model ? '1' : '0'}`
+                : `none:${this.lastModelError || ''}`;
+            const sig = rows.length + ':' + (last ? last.t + ':' + last.cls + ':' + last.width : '') + '#' + dsSig + '@' + modelSig;
             if (forceNotify || !this.loaded || sig !== this.sig) {
                 this.records = rows;
                 this.sig = sig;

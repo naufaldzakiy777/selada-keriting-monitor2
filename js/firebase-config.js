@@ -127,13 +127,26 @@
             if (!raw || typeof raw !== 'string') return null;
             const trimmed = raw.trim();
             if (/^(javascript|data|file|ftp):/i.test(trimmed)) return null;
-            if (/[<>";|&`$]/.test(trimmed)) return null;
+            if (/[<>";|&`$\s]/.test(trimmed)) return null;
             const host = trimmed.replace(/^https?:\/\//i, '').replace(/[\/?#].*$/, '');
+            if (!host) return null;
+            const parts = host.split(':');
+            if (parts.length > 2) return null;
+            const name = parts[0];
+            if (parts.length === 2) {
+                if (!/^[0-9]{1,5}$/.test(parts[1])) return null;
+                const port = Number(parts[1]);
+                if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+            }
             // Reject cloud metadata link-local address (169.254.x.x)
-            if (/^169\.254\./.test(host)) return null;
-            const ipv4Regex = /^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(:[0-9]{1,5})?$/;
-            const hostnameRegex = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*(:[0-9]{1,5})?$/;
-            if (ipv4Regex.test(host) || hostnameRegex.test(host)) {
+            if (/^169\.254\./.test(name)) return null;
+            // Numeric dot-separated input must strictly satisfy valid IPv4 octets (0..255)
+            if (/^[0-9.]+$/.test(name)) {
+                const ipv4Regex = /^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
+                return ipv4Regex.test(name) ? host : null;
+            }
+            const hostnameRegex = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$/;
+            if (hostnameRegex.test(name) && /[a-zA-Z]/.test(name)) {
                 return host;
             }
             return null;

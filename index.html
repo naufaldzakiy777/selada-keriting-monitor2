@@ -224,7 +224,6 @@
                     <div class="card-head">
                         <div>
                             <h2>Kamera ESP32-CAM</h2>
-                            <p class="hint">Pantauan langsung dan sumber citra untuk pengukuran lebar daun serta klasifikasi CNN.</p>
                         </div>
                         <span class="badge muted" id="camBadge">Terputus</span>
                     </div>
@@ -247,17 +246,16 @@
                     </div>
                     <div class="cam-view" id="camView">
                         <img id="camImg" alt="Tampilan kamera ESP32-CAM" hidden>
-                        <p class="cam-msg" id="camMsg">Masukkan IP kamera lalu tekan Hubungkan.</p>
+                        <p class="cam-msg" id="camMsg">Masukkan IP kamera untuk memulai.</p>
                     </div>
                     <div class="stat-strip compact-top" id="camNodeMeta"></div>
-                    <p class="hint" id="camHint" hidden>Halaman ini dibuka lewat HTTPS, sedangkan kamera memakai HTTP. Buka lewat http:// atau izinkan konten tidak aman untuk situs ini.</p>
+                    <p class="hint" id="camHint" hidden>Kamera memakai HTTP lokal; buka lewat HTTP LAN untuk siaran langsung.</p>
                 </article>
 
                 <article class="card">
                     <div class="card-head">
                         <div>
                             <h2>Klasifikasi CNN (4 Kelas)</h2>
-                            <p class="hint">Validasi dan inferensi <code>model_selada_v2.h5</code> dari <code>models/</code> (3 kelas aktif; kelas Bukan Selada berstatus BELUM TERSEDIA) dengan lebar daun sebagai ukuran pendukung.</p>
                         </div>
                         <span class="badge muted" id="cnnBadge">BELUM ADA MODEL</span>
                     </div>
@@ -269,17 +267,16 @@
                     <div class="ds-upload-box spaced-top">
                         <div class="card-head compact">
                             <div>
-                                <h3 class="sub-heading">Registrasi &amp; Validasi Model Colab</h3>
-                                <p class="hint">Pilih berkas ekspor Colab (<code>.h5</code>/<code>.keras</code>/<code>.tflite</code> beserta <code>class_names.json</code>, <code>metadata.json</code>, <code>evaluation.json</code>). Model aktif tetap aman jika validasi gagal.</p>
+                                <h3 class="sub-heading">Model CNN</h3>
                             </div>
                             <div class="controls">
-                                <button type="button" class="btn sm" id="btnCnnReloadModel">Muat dari models/</button>
-                                <button type="button" class="btn sm" id="btnCnnValidateModel">Validasi &amp; Aktifkan</button>
+                                <button type="button" class="btn sm" id="btnCnnReloadModel">Muat Ulang</button>
+                                <button type="button" class="btn sm" id="btnCnnValidateModel">Aktifkan Model</button>
                             </div>
                         </div>
-                        <label class="visually-hidden" for="cnnModelFilesInput">Pilih berkas model hasil ekspor Google Colab</label>
+                        <label class="visually-hidden" for="cnnModelFilesInput">Pilih berkas model CNN</label>
                         <input type="file" id="cnnModelFilesInput" accept=".json,.h5,.keras,.tflite,application/json,application/octet-stream" multiple>
-                        <p class="hint" id="cnnModelMsg" aria-live="polite">Status default: BELUM ADA MODEL di direktori models/.</p>
+                        <p class="hint" id="cnnModelMsg" aria-live="polite"></p>
                     </div>
                 </article>
             </div>
@@ -289,11 +286,10 @@
                 <div class="card-head">
                     <div>
                         <h2>CNN Dataset Manager</h2>
-                        <p class="hint">Unggah gambar JPG, PNG, atau WEBP dengan label kelas untuk sinkronisasi metadata dan ekspor paket split ke Google Colab.</p>
                     </div>
                     <div class="controls">
                         <span class="badge info" id="dsTotalBadge">0 Gambar Dataset</span>
-                        <button type="button" class="btn" id="dsBtnExportSplit">Ekspor Paket Split Colab</button>
+                        <button type="button" class="btn" id="dsBtnExportSplit">Ekspor Split JSON</button>
                     </div>
                 </div>
 
@@ -303,7 +299,7 @@
                 <div class="ds-upload-box">
                     <div class="form-grid">
                         <label class="form-field" for="dsLabelSelect">
-                            <span>Label Kelas CNN (Wajib)</span>
+                            <span>Kelas</span>
                             <select id="dsLabelSelect">
                                 <option value="masa_pertumbuhan">Masa Pertumbuhan</option>
                                 <option value="mendekati_panen">Mendekati Panen</option>
@@ -312,24 +308,24 @@
                             </select>
                         </label>
                         <label class="form-field" for="dsHstInput">
-                            <span>HST (Hari Setelah Tanam, Opsional)</span>
+                            <span>HST (Opsional)</span>
                             <input type="number" id="dsHstInput" min="1" max="120" placeholder="Mis. 14">
                         </label>
                         <label class="form-field" for="dsNotesInput">
-                            <span>Catatan Pengamatan (Opsional)</span>
-                            <input type="text" id="dsNotesInput" maxlength="160" placeholder="Mis. pencahayaan pagi, daun sehat">
+                            <span>Catatan</span>
+                            <input type="text" id="dsNotesInput" maxlength="160" placeholder="Mis. pencahayaan pagi">
                         </label>
                         <label class="form-field" for="dsTokenInput">
-                            <span>Token Keamanan API (Bearer Token)</span>
-                            <input type="password" id="dsTokenInput" autocomplete="off" placeholder="Token CAPTURE_SHARED_TOKEN">
+                            <span>Token API</span>
+                            <input type="password" id="dsTokenInput" autocomplete="off" placeholder="CAPTURE_SHARED_TOKEN">
                         </label>
                     </div>
 
                     <div class="dropzone" id="dsDropzone">
                         <input type="file" id="dsFileInput" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple aria-label="Pilih satu atau banyak file gambar">
                         <div class="dropzone-body">
-                            <b>Pilih atau seret gambar (JPG, PNG, WEBP)</b>
-                            <small>Maks. 4,5 MB per file · Min. 64×64 px · Validasi otomatis duplikasi &amp; format</small>
+                            <b>Pilih atau seret gambar</b>
+                            <small>JPG, PNG, WEBP · maks. 4,5 MB · min. 64×64 px</small>
                         </div>
                     </div>
 
@@ -356,7 +352,6 @@
                 <div class="card-head">
                     <div>
                         <h2>Galeri Dataset CNN &amp; Hasil Capture</h2>
-                        <p class="hint">Filter, cari, ubah label, atau hapus data citra dataset dan pantau hasil capture kamera.</p>
                     </div>
                 </div>
                 <div class="filter-bar">

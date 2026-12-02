@@ -13,20 +13,38 @@
     const HORIZON = 4;    // prediksi 4 hari ke depan
     const DAY_MS = 86400000;
 
+    const TF_LOAD_TIMEOUT_MS = 15000;
     let tfPromise = null;
     function loadTF() {
         if (window.tf) return Promise.resolve(window.tf);
         if (!tfPromise) {
             tfPromise = new Promise((resolve, reject) => {
                 const s = document.createElement('script');
+                let settled = false;
+                const fail = (msg) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(tid);
+                    tfPromise = null;
+                    reject(new Error(msg));
+                };
+                const tid = setTimeout(() => {
+                    fail('Waktu muat TensorFlow.js habis. Periksa koneksi internet lalu coba lagi.');
+                }, TF_LOAD_TIMEOUT_MS);
                 s.src = TF_URL;
                 s.async = true;
                 s.crossOrigin = 'anonymous';
-                s.onload = () => (window.tf ? resolve(window.tf) : reject(new Error('TensorFlow.js gagal dimuat')));
-                s.onerror = () => {
-                    tfPromise = null;
-                    reject(new Error('Tidak dapat memuat TensorFlow.js. Periksa koneksi internet.'));
+                s.onload = () => {
+                    if (settled) return;
+                    if (window.tf) {
+                        settled = true;
+                        clearTimeout(tid);
+                        resolve(window.tf);
+                    } else {
+                        fail('TensorFlow.js gagal diinisialisasi.');
+                    }
                 };
+                s.onerror = () => fail('Tidak dapat memuat TensorFlow.js. Periksa koneksi internet.');
                 document.head.appendChild(s);
             });
         }
@@ -76,40 +94,58 @@
         }
 
         const tf = await loadTF();
-        const X = tf.tensor3d(xs);
-        const Y = tf.tensor2d(ys);
-        const model = tf.sequential();
-        const lstmCfg = { units: 16, inputShape: [WINDOW, F] };
-        const denseCfg = { units: F };
-        if (tf.initializers && typeof tf.initializers.glorotUniform === 'function') {
-            lstmCfg.kernelInitializer = tf.initializers.glorotUniform({ seed: 42 });
-            denseCfg.kernelInitializer = tf.initializers.glorotUniform({ seed: 42 });
-        }
-        if (tf.initializers && typeof tf.initializers.orthogonal === 'function') {
-            lstmCfg.recurrentInitializer = tf.initializers.orthogonal({ seed: 42 });
-        }
-        model.add(tf.layers.lstm(lstmCfg));
-        model.add(tf.layers.dense(denseCfg));
-        model.compile({ optimizer: tf.train.adam(0.01), loss: 'meanSquaredError' });
+        let X = null;
+        let Y = null;
+        let model = null;
 
         try {
+            X = tf.tensor3d(xs);
+            Y = tf.tensor2d(ys);
+            model = tf.sequential();
+            const lstmCfg = { units: 16, inputShape: [WINDOW, F] };
+            const denseCfg = { units: F };
+            if (tf.initializers && typeof tf.initializers.glorotUniform === 'function') {
+                lstmCfg.kernelInitializer = tf.initializers.glorotUniform({ seed: 42 });
+                denseCfg.kernelInitializer = tf.initializers.glorotUniform({ seed: 42 });
+            }
+            if (tf.initializers && typeof tf.initializers.orthogonal === 'function') {
+                lstmCfg.recurrentInitializer = tf.initializers.orthogonal({ seed: 42 });
+            }
+            model.add(tf.layers.lstm(lstmCfg));
+            model.add(tf.layers.dense(denseCfg));
+            model.compile({ optimizer: tf.train.adam(0.01), loss: 'meanSquaredError' });
+
             const hist = await model.fit(X, Y, {
                 epochs: 160,
                 batchSize: Math.min(8, xs.length),
                 shuffle: false,
                 verbose: 0
             });
-            const loss = hist.history.loss[hist.history.loss.length - 1];
+            const rawLoss = hist && hist.history && Array.isArray(hist.history.loss)
+                ? Number(hist.history.loss[hist.history.loss.length - 1])
+                : NaN;
+            if (!Number.isFinite(rawLoss)) {
+                throw new Error('Pelatihan LSTM menghasilkan galat tidak valid (NaN).');
+            }
 
             let win = seq.slice(-WINDOW);
             const last = realDays[realDays.length - 1];
             const forecast = [];
             for (let k = 1; k <= HORIZON; k++) {
-                const input = tf.tensor3d([win]);
-                const output = model.predict(input);
-                const next = Array.from(output.dataSync());
-                input.dispose();
-                output.dispose();
+                let input = null;
+                let output = null;
+                let next = null;
+                try {
+                    input = tf.tensor3d([win]);
+                    output = model.predict(input);
+                    next = Array.from(output.dataSync());
+                } finally {
+                    if (input && typeof input.dispose === 'function') input.dispose();
+                    if (output && typeof output.dispose === 'function') output.dispose();
+                }
+                if (!next || !Number.isFinite(next[0]) || (useStage && !Number.isFinite(next[1]))) {
+                    throw new Error('Prediksi LSTM menghasilkan nilai numerik tidak valid.');
+                }
                 win = win.slice(1).concat([next]);
                 forecast.push({
                     t: last.t + k * DAY_MS,
@@ -121,14 +157,14 @@
                 ok: true,
                 history: realDays,
                 forecast: forecast,
-                loss: loss,
+                loss: rawLoss,
                 samples: xs.length,
                 useStage: useStage
             };
         } finally {
-            X.dispose();
-            Y.dispose();
-            model.dispose();
+            if (X && typeof X.dispose === 'function') X.dispose();
+            if (Y && typeof Y.dispose === 'function') Y.dispose();
+            if (model && typeof model.dispose === 'function') model.dispose();
         }
     }
 

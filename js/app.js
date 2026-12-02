@@ -573,7 +573,7 @@
     }
 
     // Kamera & CNN + CNN Dataset Manager
-    const cam = { running: false, mode: 'stream', timer: null, statusTimer: null, node: null };
+    const cam = { running: false, mode: 'stream', timer: null, statusTimer: null, connectTimer: null, reqToken: 0, node: null };
     let dsQueue = [];
     let dsUploading = false;
     let galPage = 1;
@@ -642,10 +642,14 @@
 
     function camStop(msg) {
         cam.running = false;
+        cam.reqToken++;
         clearTimeout(cam.timer);
         cam.timer = null;
+        clearTimeout(cam.connectTimer);
+        cam.connectTimer = null;
         clearInterval(cam.statusTimer);
         cam.statusTimer = null;
+        cam.node = null;
         const img = $('#camImg');
         img.onload = null;
         img.onerror = null;
@@ -653,7 +657,7 @@
         $('#camOff').hidden = true;
         $('#camGo').hidden = false;
         setBadge($('#camBadge'), 'Terputus', 'muted');
-        camShow(msg || 'Masukkan IP kamera lalu tekan Hubungkan.');
+        camShow(msg || 'Masukkan IP kamera untuk memulai.');
         renderCamNodeMeta();
     }
 
@@ -673,6 +677,7 @@
         Cfg.save();
 
         camStop();
+        const reqToken = ++cam.reqToken;
         cam.running = true;
         $('#camOff').hidden = false;
         $('#camGo').hidden = true;
@@ -683,34 +688,53 @@
 
         const img = $('#camImg');
         const fail = () => {
-            if (!cam.running) return;
+            if (!cam.running || reqToken !== cam.reqToken) return;
             cam.running = false;
             clearTimeout(cam.timer);
             cam.timer = null;
+            clearTimeout(cam.connectTimer);
+            cam.connectTimer = null;
             // Stop the 15s node-status poll as well; otherwise it keeps running
             // forever across page switches because #camOff is now hidden.
             clearInterval(cam.statusTimer);
             cam.statusTimer = null;
+            cam.node = null;
+            img.onload = null;
+            img.onerror = null;
+            img.removeAttribute('src');
             $('#camOff').hidden = true;
             $('#camGo').hidden = false;
             setBadge($('#camBadge'), 'Gagal', 'err');
-            camShow('Kamera tidak merespons. Pastikan ESP32-CAM menyala, satu jaringan Wi-Fi, dan hanya satu klien yang membuka stream.');
+            const httpsNote = location.protocol === 'https:'
+                ? ' Halaman HTTPS memblokir kamera HTTP lokal; buka lewat HTTP LAN.'
+                : ' Pastikan ESP32-CAM menyala dan satu jaringan Wi-Fi.';
+            camShow('Kamera tidak merespons.' + httpsNote);
+            renderCamNodeMeta();
         };
         const live = () => {
-            if (!cam.running) return;
+            if (!cam.running || reqToken !== cam.reqToken) return;
+            clearTimeout(cam.connectTimer);
+            cam.connectTimer = null;
             setBadge($('#camBadge'), 'Live', 'ok');
             $('#camMsg').hidden = true;
             img.hidden = false;
         };
 
         if (cam.mode === 'stream') {
+            cam.connectTimer = setTimeout(fail, 10000);
             img.onload = live;
             img.onerror = fail;
             img.src = `http://${streamHost}/stream?t=${Date.now()}`;
         } else {
             const tick = () => {
-                if (!cam.running) return;
-                img.onload = () => { live(); cam.timer = setTimeout(tick, 3000); };
+                if (!cam.running || reqToken !== cam.reqToken) return;
+                clearTimeout(cam.connectTimer);
+                cam.connectTimer = setTimeout(fail, 10000);
+                img.onload = () => {
+                    if (!cam.running || reqToken !== cam.reqToken) return;
+                    live();
+                    cam.timer = setTimeout(tick, 3000);
+                };
                 img.onerror = fail;
                 img.src = `http://${host}/capture?t=${Date.now()}`;
             };
@@ -785,7 +809,7 @@
             if (isActive) {
                 val.textContent = `${count} (${pct}%)${widthInfo}`;
             } else {
-                val.textContent = 'Informatif (belum tersedia di model_selada_v2.h5)';
+                val.textContent = 'Belum tersedia';
                 val.className = 'class-unavail-note';
             }
 
@@ -808,10 +832,20 @@
             : statusLabel;
         setBadge($('#cnnBadge'), badgeText, badgeTone);
         $('#cnnHint').textContent = hasModel
-            ? `Model Colab ${modelSt.model_version} (${modelSt.architecture || 'model_selada_v2.h5'}) aktif${modelSt.is_test_model ? ' [MODEL PENGUJIAN TEKNIS - BUKAN MODEL PRODUKSI]' : ''}. 3 kelas output terhubung ke inferensi nyata; kelas Bukan Selada berstatus BELUM TERSEDIA sebagai elemen informatif UI.`
+            ? `Model ${modelSt.model_version} (${modelSt.architecture || 'CNN'}) aktif${modelSt.is_test_model ? ' [MODEL PENGUJIAN]' : ''}.`
             : (total
-                ? `${total} citra valid dengan pengukuran lebar daun tercatat. Status model saat ini: ${statusLabel} (tempatkan berkas model_selada_v2.h5 di direktori models/).`
-                : `Belum ada citra valid. Status model saat ini: ${statusLabel}.`);
+                ? `${total} citra valid tercatat · status model: ${statusLabel}.`
+                : `Belum ada citra valid · status model: ${statusLabel}.`);
+        if ($('#cnnModelMsg')) {
+            if (hasModel) {
+                const tag = modelSt.is_test_model ? ' [MODEL PENGUJIAN]' : '';
+                $('#cnnModelMsg').textContent = `Aktif: ${modelSt.binary_file || 'model_selada_v2.h5'} (${modelSt.model_version} · ${modelSt.architecture || 'CNN'})${tag}.`;
+            } else if (modelSt.last_error) {
+                $('#cnnModelMsg').textContent = `Validasi model ditolak: ${modelSt.last_error}`;
+            } else {
+                $('#cnnModelMsg').textContent = `Status model: ${statusLabel}.`;
+            }
+        }
     }
 
     function renderDatasetStats() {
@@ -1327,24 +1361,45 @@
                 Cfg.get().camIp = host;
                 Cfg.save();
                 camStop();
+                const snapToken = ++cam.reqToken;
                 setBadge($('#camBadge'), 'Mengambil snapshot…', 'warn');
-                camShow('Mengambil satu snapshot dari kamera…');
+                camShow('Mengambil snapshot…');
                 const img = $('#camImg');
+                const snapFail = () => {
+                    if (snapToken !== cam.reqToken) return;
+                    clearTimeout(cam.connectTimer);
+                    cam.connectTimer = null;
+                    img.onload = null;
+                    img.onerror = null;
+                    img.removeAttribute('src');
+                    setBadge($('#camBadge'), 'Gagal', 'err');
+                    const httpsNote = location.protocol === 'https:'
+                        ? ' Halaman HTTPS memblokir kamera HTTP lokal; buka lewat HTTP LAN.'
+                        : ' Pastikan ESP32-CAM menyala dan satu jaringan Wi-Fi.';
+                    camShow('Gagal mengambil snapshot.' + httpsNote);
+                };
+                cam.connectTimer = setTimeout(snapFail, 10000);
                 img.onload = () => {
+                    if (snapToken !== cam.reqToken) return;
+                    clearTimeout(cam.connectTimer);
+                    cam.connectTimer = null;
                     setBadge($('#camBadge'), 'Snapshot', 'ok');
                     $('#camMsg').hidden = true;
                     img.hidden = false;
                 };
-                img.onerror = () => {
-                    setBadge($('#camBadge'), 'Gagal', 'err');
-                    camShow('Gagal mengambil snapshot. Pastikan ESP32-CAM menyala dan satu jaringan Wi-Fi.');
-                };
+                img.onerror = snapFail;
                 img.src = `http://${host}/capture?t=${Date.now()}`;
             });
         }
         if ($('#camFull')) {
             $('#camFull').addEventListener('click', () => {
                 const v = $('#camView');
+                if (document.fullscreenElement) {
+                    if (typeof document.exitFullscreen === 'function') {
+                        document.exitFullscreen().catch(() => {});
+                    }
+                    return;
+                }
                 if (v && typeof v.requestFullscreen === 'function') {
                     v.requestFullscreen().catch(() => {});
                 }
@@ -1390,23 +1445,18 @@
         if ($('#dsBtnUpload')) $('#dsBtnUpload').addEventListener('click', runDatasetUpload);
         if ($('#dsBtnExportSplit')) $('#dsBtnExportSplit').addEventListener('click', exportDatasetSplit);
 
-        // Registrasi & validasi paket model hasil ekspor Google Colab
+        // Kelola & validasi paket model CNN
         if ($('#btnCnnReloadModel')) {
             $('#btnCnnReloadModel').addEventListener('click', async () => {
-                if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = 'Memeriksa berkas model di direktori models/…';
-                const st = await GS.loadModelFromModelsDir();
+                if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = 'Memuat ulang model CNN…';
+                const st = await GS.loadModelFromModelsDir(null, { forceReload: true });
                 renderClasses();
                 renderKPIs();
                 renderGallery();
                 if (st.available) {
-                    const tag = st.is_test_model ? ' [MODEL PENGUJIAN]' : '';
-                    if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = `Model ${st.model_version} (${st.architecture}) aktif dari models/${tag}.`;
                     toast(`Model ${st.model_version} aktif`);
                 } else {
-                    if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = st.last_error
-                        ? `Validasi models/ ditolak: ${st.last_error}`
-                        : 'Status: BELUM ADA MODEL di direktori models/.';
-                    toast('BELUM ADA MODEL di models/');
+                    toast('Model CNN belum tersedia');
                 }
             });
         }
@@ -1415,8 +1465,8 @@
                 const inputEl = $('#cnnModelFilesInput');
                 const files = inputEl && inputEl.files ? Array.from(inputEl.files) : [];
                 if (!files.length) {
-                    if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = 'Pilih berkas hasil ekspor Colab (model.tflite/model.keras, class_names.json, metadata.json, evaluation.json) terlebih dahulu.';
-                    toast('Pilih berkas model Colab terlebih dahulu');
+                    if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = 'Pilih berkas model (.h5/.keras/.tflite, class_names.json, metadata.json, evaluation.json) terlebih dahulu.';
+                    toast('Pilih berkas model terlebih dahulu');
                     return;
                 }
                 const bundle = {};
@@ -1435,17 +1485,17 @@
                 renderGallery();
                 if (res.ok) {
                     const m = res.activeModel;
-                    const testNotice = m.is_test_model ? ' (MODEL PENGUJIAN - BUKAN MODEL PRODUKSI)' : '';
+                    const testNotice = m.is_test_model ? ' [MODEL PENGUJIAN]' : '';
                     if ($('#cnnModelMsg')) {
-                        $('#cnnModelMsg').textContent = `Validasi berhasil: ${m.model_version} · ${m.architecture} · Input ${m.input_shape.join('×')} · Normalisasi ${m.preprocessing.normalization}${testNotice}.`;
+                        $('#cnnModelMsg').textContent = `Aktif: ${m.model_version} · ${m.architecture} · ${m.input_shape.join('×')} · ${m.preprocessing.normalization}${testNotice}.`;
                     }
                     toast(`Model ${m.model_version} diaktifkan`);
                 } else {
                     const rollbackNote = res.rolledBackToPrevious && res.activeModel && res.activeModel.available
-                        ? ` Model aktif sebelumnya (${res.activeModel.model_version}) tetap dipertahankan.`
-                        : ' Status tetap BELUM ADA MODEL.';
+                        ? ` Model aktif sebelumnya (${res.activeModel.model_version}) dipertahankan.`
+                        : '';
                     if ($('#cnnModelMsg')) {
-                        $('#cnnModelMsg').textContent = `Registrasi model ditolak (${res.stage}): ${res.error}.${rollbackNote}`;
+                        $('#cnnModelMsg').textContent = `Validasi ditolak (${res.stage}): ${res.error}.${rollbackNote}`;
                     }
                     toast('Validasi model gagal');
                 }
@@ -1545,6 +1595,9 @@
 
         if (!force && sig === fcSig && lastForecast && lastForecast.ok) {
             if (btnRetrain) btnRetrain.disabled = false;
+            $('#fcProgressWrap').hidden = true;
+            setBadge($('#fcBadge'), 'Siap', 'ok');
+            renderForecastCards(lastForecast.forecast);
             drawForecastChart(lastForecast, daily);
             return;
         }
@@ -1586,7 +1639,7 @@
             if (token !== fcToken) return;
             fcSig = '';
             lastForecast = null;
-            if (btnRetrain) btnRetrain.disabled = false;
+            if (btnRetrain) btnRetrain.disabled = GS.daily().length < FC.MIN_DAYS;
             setBadge($('#fcBadge'), 'Gagal', 'err');
             $('#fcProgressWrap').hidden = true;
             $('#fcMeta').textContent = 'Prediksi gagal: ' + (err && err.message ? err.message : 'kesalahan tidak diketahui');
@@ -1647,8 +1700,10 @@
 
     function showPage(id) {
         if (!PAGES[id]) id = 'dashboard';
-        if (activePage === 'kamera' && id !== 'kamera' && cam.running) {
-            camStop();
+        if (activePage === 'kamera' && id !== 'kamera') {
+            if (cam.running || cam.connectTimer || ($('#camImg') && $('#camImg').getAttribute('src'))) {
+                camStop();
+            }
         }
         activePage = id;
         Object.keys(PAGES).forEach(k => { $('#p-' + k).hidden = k !== id; });
