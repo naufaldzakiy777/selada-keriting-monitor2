@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="color-scheme" content="dark">
+    <meta name="color-scheme" content="light">
     <title>Selada Keriting Monitor · Kelompok 5</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22v-7'/%3E%3Cpath d='M9 15c-3 0-5-2-5-5 0-3 2-6 8-8 6 2 8 5 8 8 0 3-2 5-5 5'/%3E%3C/svg%3E">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231f6f43' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22v-7'/%3E%3Cpath d='M9 15c-3 0-5-2-5-5 0-3 2-6 8-8 6 2 8 5 8 8 0 3-2 5-5 5'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
@@ -36,6 +36,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l5-5 4 4 8-9"/><path d="M15 7h5v5"/></svg>
             <span>Prediksi LSTM</span>
         </a>
+        <a class="nav-link" href="#history" data-page="history">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span>History</span>
+        </a>
         <a class="nav-link" href="#ai" data-page="ai">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>
             <span>AI Assistant</span>
@@ -48,7 +52,13 @@
                 <h1 id="ptitle" tabindex="-1">Dashboard</h1>
                 <p id="psub"></p>
             </div>
-            <span class="badge muted" id="connBadge" aria-live="polite">Menghubungkan…</span>
+            <div class="topbar-meta">
+                <div class="wib-clock" id="wibClockWrap" aria-label="Jam dan tanggal Waktu Indonesia Barat">
+                    <time id="wibClock" datetime="">--:--:-- WIB</time>
+                    <span id="wibDate">--</span>
+                </div>
+                <span class="badge muted" id="connBadge" aria-live="polite">Menghubungkan…</span>
+            </div>
         </header>
 
         <!-- Dashboard -->
@@ -86,32 +96,97 @@
                 </article>
             </div>
 
-            <article class="card">
-                <div class="card-head">
-                    <div>
-                        <h2>Telemetri Sensor</h2>
-                        <p class="hint">Data observasi real dari Firebase RTDB · sentuh grafik untuk melihat nilai</p>
-                    </div>
-                    <div class="controls">
-                        <div class="seg" id="segMetric" role="group" aria-label="Parameter">
-                            <button type="button" data-v="tanah" aria-pressed="true">Tanah</button>
-                            <button type="button" data-v="udara" aria-pressed="false">Udara</button>
-                            <button type="button" data-v="suhu" aria-pressed="false">Suhu</button>
-                            <button type="button" data-v="pompa" aria-pressed="false">Pompa</button>
+            <div class="tele-charts-grid">
+                <article class="card tele-card" id="cardChartSoil">
+                    <div class="card-head compact">
+                        <div>
+                            <h2>Kelembapan Tanah</h2>
+                            <p class="hint" id="subChartSoil">Target histeresis 65–78%</p>
                         </div>
-                        <div class="seg" id="segWindow" role="group" aria-label="Rentang waktu">
-                            <button type="button" data-v="60" aria-pressed="false">1m</button>
-                            <button type="button" data-v="300" aria-pressed="false">5m</button>
-                            <button type="button" data-v="900" aria-pressed="false">15m</button>
-                            <button type="button" data-v="3600" aria-pressed="false">1j</button>
-                            <button type="button" data-v="0" aria-pressed="true">Semua</button>
-                        </div>
+                        <span class="badge muted" id="bChartSoil">NO DATA</span>
                     </div>
-                </div>
-                <div class="stat-strip" id="teleStatBar"></div>
-                <div class="chart" id="chTele"></div>
-                <div class="readout" id="roTele"></div>
-            </article>
+                    <div class="chart-meta-bar">
+                        <div class="chart-now">
+                            <span class="chart-now-label">Nilai aktual</span>
+                            <strong id="vChartSoil">--</strong>
+                        </div>
+                        <label class="chart-win-field" for="winSoil">
+                            <span>Rentang</span>
+                            <select id="winSoil">
+                                <option value="0">Semua waktu</option>
+                                <option value="60">1 menit</option>
+                                <option value="300">5 menit</option>
+                                <option value="900">15 menit</option>
+                                <option value="3600">1 jam</option>
+                            </select>
+                        </label>
+                    </div>
+                    <p class="hint chart-range-note" id="rangeSoil">Rentang waktu: Semua waktu</p>
+                    <div class="stat-strip" id="statSoil"></div>
+                    <div class="chart" id="chSoil"></div>
+                    <div class="readout" id="roSoil"></div>
+                </article>
+
+                <article class="card tele-card" id="cardChartTemp">
+                    <div class="card-head compact">
+                        <div>
+                            <h2>Suhu Udara</h2>
+                            <p class="hint">Ideal 15–24°C · toleransi maks. 28°C</p>
+                        </div>
+                        <span class="badge muted" id="bChartTemp">NO DATA</span>
+                    </div>
+                    <div class="chart-meta-bar">
+                        <div class="chart-now">
+                            <span class="chart-now-label">Nilai aktual</span>
+                            <strong id="vChartTemp">--</strong>
+                        </div>
+                        <label class="chart-win-field" for="winTemp">
+                            <span>Rentang</span>
+                            <select id="winTemp">
+                                <option value="0">Semua waktu</option>
+                                <option value="60">1 menit</option>
+                                <option value="300">5 menit</option>
+                                <option value="900">15 menit</option>
+                                <option value="3600">1 jam</option>
+                            </select>
+                        </label>
+                    </div>
+                    <p class="hint chart-range-note" id="rangeTemp">Rentang waktu: Semua waktu</p>
+                    <div class="stat-strip" id="statTemp"></div>
+                    <div class="chart" id="chTemp"></div>
+                    <div class="readout" id="roTemp"></div>
+                </article>
+
+                <article class="card tele-card" id="cardChartAir">
+                    <div class="card-head compact">
+                        <div>
+                            <h2>Kelembapan Udara</h2>
+                            <p class="hint">Ideal 60–80% untuk mencegah tipburn</p>
+                        </div>
+                        <span class="badge muted" id="bChartAir">NO DATA</span>
+                    </div>
+                    <div class="chart-meta-bar">
+                        <div class="chart-now">
+                            <span class="chart-now-label">Nilai aktual</span>
+                            <strong id="vChartAir">--</strong>
+                        </div>
+                        <label class="chart-win-field" for="winAir">
+                            <span>Rentang</span>
+                            <select id="winAir">
+                                <option value="0">Semua waktu</option>
+                                <option value="60">1 menit</option>
+                                <option value="300">5 menit</option>
+                                <option value="900">15 menit</option>
+                                <option value="3600">1 jam</option>
+                            </select>
+                        </label>
+                    </div>
+                    <p class="hint chart-range-note" id="rangeAir">Rentang waktu: Semua waktu</p>
+                    <div class="stat-strip" id="statAir"></div>
+                    <div class="chart" id="chAir"></div>
+                    <div class="readout" id="roAir"></div>
+                </article>
+            </div>
 
             <article class="card">
                 <div class="card-head">
@@ -123,59 +198,6 @@
                 <div class="stat-strip" id="leafStatBar"></div>
                 <div class="chart" id="chLeaf"></div>
                 <div class="readout" id="roLeaf"></div>
-            </article>
-
-            <article class="card">
-                <div class="card-head">
-                    <div>
-                        <h2>Riwayat Pengamatan &amp; Telemetri</h2>
-                        <p class="hint">Data observasi sensor dari Firebase RTDB dengan pencarian, filter zona, agregasi menit, dan halaman</p>
-                    </div>
-                    <div class="controls">
-                        <button type="button" class="btn" id="btnCopy">Salin JSON</button>
-                        <button type="button" class="btn" id="btnCsv">Unduh CSV</button>
-                    </div>
-                </div>
-                <div class="filter-bar">
-                    <label class="visually-hidden" for="logSearch">Cari riwayat telemetri</label>
-                    <input type="text" id="logSearch" placeholder="Cari waktu, zona, suhu, kelembapan…">
-                    <label class="visually-hidden" for="logZone">Filter zona kelembapan tanah</label>
-                    <select id="logZone">
-                        <option value="all">Semua zona</option>
-                        <option value="dry">Kering</option>
-                        <option value="ok">Optimal</option>
-                        <option value="wet">Basah</option>
-                    </select>
-                    <label class="visually-hidden" for="logRange">Rentang waktu riwayat</label>
-                    <select id="logRange">
-                        <option value="0">Semua waktu</option>
-                        <option value="300">5 menit terakhir</option>
-                        <option value="900">15 menit terakhir</option>
-                        <option value="3600">1 jam terakhir</option>
-                        <option value="86400">24 jam terakhir</option>
-                    </select>
-                    <label class="visually-hidden" for="logAgg">Mode agregasi data</label>
-                    <select id="logAgg">
-                        <option value="0">Per pembacaan</option>
-                        <option value="1">Rata-rata per menit</option>
-                    </select>
-                </div>
-                <div class="table-wrap" tabindex="0" role="region" aria-label="Tabel riwayat pengamatan dan telemetri">
-                    <table>
-                        <caption class="visually-hidden">Riwayat pengamatan dan telemetri sensor selada keriting</caption>
-                        <thead>
-                            <tr><th scope="col">Waktu</th><th scope="col">Tanah</th><th scope="col">Udara</th><th scope="col">Suhu</th><th scope="col">Zona</th><th scope="col">Pompa</th></tr>
-                        </thead>
-                        <tbody id="logBody"></tbody>
-                    </table>
-                </div>
-                <div class="pager">
-                    <span class="hint" id="logPageInfo">Halaman 1 dari 1 (0 baris)</span>
-                    <div class="controls">
-                        <button type="button" class="btn sm" id="logPrev" disabled>Sebelumnya</button>
-                        <button type="button" class="btn sm" id="logNext" disabled>Berikutnya</button>
-                    </div>
-                </div>
             </article>
 
             <article class="card">
@@ -227,13 +249,34 @@
                         </div>
                         <span class="badge muted" id="camBadge">Terputus</span>
                     </div>
-                    <div class="field-row">
-                        <label class="visually-hidden" for="camIp">IP atau host kamera ESP32-CAM</label>
-                        <input type="text" id="camIp" inputmode="url" placeholder="IP kamera, mis. 192.168.1.23" autocomplete="off">
+                    <div class="field-row field-row-end">
+                        <label class="form-field grow" for="camIp">
+                            <span>IP atau Host Kamera ESP32-CAM</span>
+                            <input type="text" id="camIp" inputmode="url" placeholder="Mis. 192.168.1.50 atau esp32cam.local" autocomplete="off">
+                        </label>
                         <button type="button" class="btn primary" id="camGo">Hubungkan</button>
                         <button type="button" class="btn" id="camOff" hidden>Putuskan</button>
                     </div>
                     <p class="field-error" id="camError" role="alert" hidden></p>
+
+                    <div class="portal-box" id="camPortalBox">
+                        <div class="portal-meta">
+                            <div class="portal-kv">
+                                <small>IP Aktif</small>
+                                <code id="camActiveIp">Belum diatur</code>
+                            </div>
+                            <div class="portal-kv">
+                                <small>Portal ESP32-CAM</small>
+                                <code id="camPortalUrl">Masukkan IP kamera valid</code>
+                            </div>
+                        </div>
+                        <div class="controls">
+                            <a class="btn sm" id="camPortalLink" target="_blank" rel="noopener noreferrer" hidden>Buka Portal</a>
+                            <button type="button" class="btn sm" id="camPortalCopy" disabled>Salin URL Portal</button>
+                        </div>
+                        <p class="hint portal-lan" id="camLanInfo">Portal kamera berjalan di jaringan HTTP LAN lokal pada Wi-Fi yang sama.</p>
+                    </div>
+
                     <div class="controls between">
                         <div class="seg" id="segCam" role="group" aria-label="Mode kamera">
                             <button type="button" data-v="stream" aria-pressed="true">Video</button>
@@ -274,8 +317,10 @@
                                 <button type="button" class="btn sm" id="btnCnnValidateModel">Aktifkan Model</button>
                             </div>
                         </div>
-                        <label class="visually-hidden" for="cnnModelFilesInput">Pilih berkas model CNN</label>
-                        <input type="file" id="cnnModelFilesInput" accept=".json,.h5,.keras,.tflite,application/json,application/octet-stream" multiple>
+                        <label class="form-field" for="cnnModelFilesInput">
+                            <span>Pilih berkas paket model (.h5, .keras, .tflite, dan JSON)</span>
+                            <input type="file" id="cnnModelFilesInput" accept=".json,.h5,.keras,.tflite,application/json,application/octet-stream" multiple>
+                        </label>
                         <p class="hint" id="cnnModelMsg" aria-live="polite"></p>
                     </div>
                 </article>
@@ -355,23 +400,29 @@
                     </div>
                 </div>
                 <div class="filter-bar">
-                    <label class="visually-hidden" for="galSearch">Cari gambar di galeri</label>
-                    <input type="text" id="galSearch" placeholder="Cari nama file, ID, catatan, FNV-1a, tanggal…">
-                    <label class="visually-hidden" for="galSource">Filter sumber gambar</label>
-                    <select id="galSource">
-                        <option value="all">Semua sumber</option>
-                        <option value="dataset">Dataset CNN Berlabel</option>
-                        <option value="capture">Capture Kamera Otomatis</option>
-                    </select>
-                    <label class="visually-hidden" for="galFilter">Filter kelas</label>
-                    <select id="galFilter">
-                        <option value="all">Semua kelas</option>
-                        <option value="siap_panen">Siap Panen</option>
-                        <option value="mendekati_panen">Mendekati Panen</option>
-                        <option value="masa_pertumbuhan">Masa Pertumbuhan</option>
-                        <option value="bukan_selada">Bukan Selada</option>
-                        <option value="belum">Belum dilabeli / diklasifikasi</option>
-                    </select>
+                    <label class="form-field filter-search" for="galSearch">
+                        <span>Cari galeri</span>
+                        <input type="text" id="galSearch" placeholder="Nama file, ID, catatan, FNV-1a, tanggal…">
+                    </label>
+                    <label class="form-field" for="galSource">
+                        <span>Sumber</span>
+                        <select id="galSource">
+                            <option value="all">Semua sumber</option>
+                            <option value="dataset">Dataset CNN Berlabel</option>
+                            <option value="capture">Capture Kamera Otomatis</option>
+                        </select>
+                    </label>
+                    <label class="form-field" for="galFilter">
+                        <span>Kelas</span>
+                        <select id="galFilter">
+                            <option value="all">Semua kelas</option>
+                            <option value="siap_panen">Siap Panen</option>
+                            <option value="mendekati_panen">Mendekati Panen</option>
+                            <option value="masa_pertumbuhan">Masa Pertumbuhan</option>
+                            <option value="bukan_selada">Bukan Selada</option>
+                            <option value="belum">Belum dilabeli / diklasifikasi</option>
+                        </select>
+                    </label>
                 </div>
                 <div class="gallery" id="gallery"></div>
                 <div class="pager">
@@ -408,6 +459,71 @@
             </article>
         </section>
 
+        <!-- History -->
+        <section class="page" id="p-history" hidden>
+            <article class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>Riwayat Pengamatan &amp; Telemetri</h2>
+                        <p class="hint">Data observasi sensor dari Firebase RTDB dengan pencarian, filter zona, agregasi menit, dan paginasi.</p>
+                    </div>
+                    <div class="controls">
+                        <button type="button" class="btn" id="btnCopy">Salin JSON</button>
+                        <button type="button" class="btn primary" id="btnCsv">Unduh CSV</button>
+                    </div>
+                </div>
+                <div class="stat-strip" id="histStatBar"></div>
+                <div class="filter-bar">
+                    <label class="form-field filter-search" for="logSearch">
+                        <span>Pencarian telemetri</span>
+                        <input type="text" id="logSearch" placeholder="Cari waktu, zona, suhu, kelembapan…">
+                    </label>
+                    <label class="form-field" for="logZone">
+                        <span>Zona tanah</span>
+                        <select id="logZone">
+                            <option value="all">Semua zona</option>
+                            <option value="dry">Kering</option>
+                            <option value="ok">Optimal</option>
+                            <option value="wet">Basah</option>
+                        </select>
+                    </label>
+                    <label class="form-field" for="logRange">
+                        <span>Rentang waktu</span>
+                        <select id="logRange">
+                            <option value="0">Semua waktu</option>
+                            <option value="300">5 menit terakhir</option>
+                            <option value="900">15 menit terakhir</option>
+                            <option value="3600">1 jam terakhir</option>
+                            <option value="86400">24 jam terakhir</option>
+                        </select>
+                    </label>
+                    <label class="form-field" for="logAgg">
+                        <span>Agregasi</span>
+                        <select id="logAgg">
+                            <option value="0">Per pembacaan</option>
+                            <option value="1">Rata-rata per menit</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="table-wrap" id="histTableWrap" tabindex="0" role="region" aria-label="Tabel riwayat pengamatan dan telemetri">
+                    <table>
+                        <caption class="visually-hidden">Riwayat pengamatan dan telemetri sensor selada keriting</caption>
+                        <thead>
+                            <tr><th scope="col">Waktu (WIB)</th><th scope="col">Tanah</th><th scope="col">Udara</th><th scope="col">Suhu</th><th scope="col">Zona</th><th scope="col">Pompa</th></tr>
+                        </thead>
+                        <tbody id="logBody"></tbody>
+                    </table>
+                </div>
+                <div class="pager">
+                    <span class="hint" id="logPageInfo">Halaman 1 dari 1 (0 baris)</span>
+                    <div class="controls">
+                        <button type="button" class="btn sm" id="logPrev" disabled>Sebelumnya</button>
+                        <button type="button" class="btn sm" id="logNext" disabled>Berikutnya</button>
+                    </div>
+                </div>
+            </article>
+        </section>
+
         <!-- AI Assistant (section terakhir) -->
         <section class="page" id="p-ai" hidden>
             <article class="card">
@@ -427,9 +543,11 @@
                     <button type="button" class="chip" data-q="Prediksi LSTM 4 hari">Prediksi LSTM</button>
                 </div>
                 <div class="thread" id="aiThread" aria-live="polite"></div>
-                <form class="field-row" id="aiForm" autocomplete="off">
-                    <label class="visually-hidden" for="aiInput">Pertanyaan agronomi</label>
-                    <input type="text" id="aiInput" placeholder="Tanyakan kondisi sensor, lebar daun, CNN, atau prediksi LSTM…">
+                <form class="field-row field-row-end" id="aiForm" autocomplete="off">
+                    <label class="form-field grow" for="aiInput">
+                        <span>Pertanyaan agronomi</span>
+                        <input type="text" id="aiInput" placeholder="Tanyakan kondisi sensor, lebar daun, CNN, atau prediksi LSTM…">
+                    </label>
                     <button type="submit" class="btn primary">Kirim</button>
                 </form>
             </article>

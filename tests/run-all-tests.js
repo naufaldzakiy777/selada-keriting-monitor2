@@ -53,9 +53,9 @@ function rec(dayIdx, width, extra) {
     const html = read('index.html');
     const appJs = read('js/app.js');
 
-    await test('menu tepat 4 dan AI Assistant paling bawah', () => {
+    await test('menu tepat 5 (termasuk History) dan AI Assistant paling bawah', () => {
         const links = [...html.matchAll(/<a class="nav-link" href="#(\w+)"/g)].map(m => m[1]);
-        eq(links.join(','), 'dashboard,kamera,prediksi,ai');
+        eq(links.join(','), 'dashboard,kamera,prediksi,history,ai');
     });
 
     await test('tidak ada ID ganda di index.html', () => {
@@ -69,7 +69,7 @@ function rec(dayIdx, width, extra) {
         const used = new Set([...appJs.matchAll(/\$\('#([A-Za-z0-9_-]+)'/g)].map(m => m[1]));
         const missing = [...used].filter(i => !ids.has(i) && !/^p-/.test(i));
         eq(missing.length, 0, 'ID hilang: ' + missing.join(', '));
-        ['p-dashboard', 'p-kamera', 'p-prediksi', 'p-ai'].forEach(p => assert(ids.has(p), 'section hilang: ' + p));
+        ['p-dashboard', 'p-kamera', 'p-prediksi', 'p-history', 'p-ai'].forEach(p => assert(ids.has(p), 'section hilang: ' + p));
     });
 
     await test('bagian yang diminta dihapus tidak ada lagi', () => {
@@ -89,7 +89,7 @@ function rec(dayIdx, width, extra) {
     await test('data prediksi tidak dipakai di luar halaman Prediksi', () => {
         // lastForecast hanya boleh dibaca oleh fungsi prediksi, konteks AI, dan penghapus status
         const lines = appJs.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => l.includes('lastForecast'));
-        const outside = lines.filter(([, l]) => /renderKPIs|renderTeleChart|renderLeafChart|renderLog/.test(l));
+        const outside = lines.filter(([, l]) => /renderKPIs|renderSingleTeleChart|renderTeleCharts|renderLeafChart|renderLog|renderHistory/.test(l));
         eq(outside.length, 0);
         const dashFns = appJs.slice(appJs.indexOf('function renderKPIs'), appJs.indexOf('function bindDashboard'));
         assert(!dashFns.includes('forecast') && !dashFns.includes('Forecast'), 'dashboard menyentuh prediksi');
@@ -511,18 +511,57 @@ function rec(dayIdx, width, extra) {
         assert(r.includes('150.0 px') && r.includes('Siap Panen'));
     });
 
-    await test('desain & responsivitas CSS memenuhi standar Linear/Stripe dark palette', () => {
+    await test('desain tema terang editorial 60-30-10, 1 CTA utama/halaman, kontras WCAG AA, & mini-stat anti terpotong', () => {
         const css = read('css/app.css');
-        assert(css.includes('--bg: #090d16'), 'bg harus #090d16');
-        assert(css.includes('--card: #111827'), 'card harus #111827');
-        assert(css.includes('--accent: #10b981'), 'accent harus #10b981');
-        assert(css.includes('--rose: #f43f5e'), 'rose harus #f43f5e');
+        assert(css.includes('color-scheme: light;'), 'CSS :root harus menyetel color-scheme: light');
+        assert(css.includes('--bg: #f6f7f2'), 'latar 60% harus #f6f7f2');
+        assert(css.includes('--card: #ffffff'), 'kartu 30% harus #ffffff');
+        assert(css.includes('--accent: #1f6f43'), 'aksen hijau daun <=10% harus #1f6f43');
+        assert(css.includes('--line-strong: #5c6b5e'), 'batas kontrol tajam harus #5c6b5e');
         assert(css.includes('tabular-nums'), 'harus memakai tabular-nums');
         assert(css.includes('@media (min-width: 900px)'), 'harus ada media query responsive desktop >=900px');
+
+        // Pastikan .stat-item small dan .stat-item b tidak memotong teks dengan ellipsis
+        const statItemBlock = css.slice(css.indexOf('.stat-item {'), css.indexOf('/* KPI grid'));
+        assert(!statItemBlock.includes('text-overflow: ellipsis'), '.stat-item tidak boleh memakai text-overflow: ellipsis');
+        assert(!statItemBlock.includes('white-space: nowrap'), '.stat-item tidak boleh memakai white-space: nowrap');
+
+        // Tepat 1 CTA utama (.btn.primary) per halaman (.page)
+        const sections = [...html.matchAll(/<section class="page" id="(p-[^"]+)"[\s\S]*?<\/section>/g)];
+        eq(sections.length, 5, 'harus ada tepat 5 section .page');
+        sections.forEach(m => {
+            const pageId = m[1];
+            const primaryBtns = [...m[0].matchAll(/class="[^"]*\bbtn\b[^"]*\bprimary\b[^"]*"/g)];
+            eq(primaryBtns.length, 1, `halaman ${pageId} harus memiliki tepat 1 .btn.primary (ditemukan ${primaryBtns.length})`);
+        });
+
+        // Verifikasi matematis rasio kontras WCAG AA untuk token utama
+        const lum = hex => {
+            const h = hex.replace('#', '');
+            const c = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255)
+                .map(v => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        };
+        const ratio = (a, b) => {
+            const l1 = Math.max(lum(a), lum(b));
+            const l2 = Math.min(lum(a), lum(b));
+            return (l1 + 0.05) / (l2 + 0.05);
+        };
+        assert(ratio('#18221b', '#f6f7f2') >= 4.5, 'ink vs bg harus >= 4.5:1');
+        assert(ratio('#4a594d', '#ffffff') >= 4.5, 'muted vs card harus >= 4.5:1');
+        assert(ratio('#4a594d', '#eef1ea') >= 4.5, 'muted vs surface-sub harus >= 4.5:1');
+        assert(ratio('#ffffff', '#1f6f43') >= 4.5, 'accent-ink vs accent harus >= 4.5:1');
+        assert(ratio('#145331', '#dff2e6') >= 4.5, 'ok badge harus >= 4.5:1');
+        assert(ratio('#7c3d04', '#fef0d6') >= 4.5, 'warn badge harus >= 4.5:1');
+        assert(ratio('#9b1234', '#fde2e7') >= 4.5, 'err badge harus >= 4.5:1');
+        assert(ratio('#164985', '#dfecfb') >= 4.5, 'info badge harus >= 4.5:1');
+        assert(ratio('#5c6b5e', '#ffffff') >= 3.0, 'line-strong vs card harus >= 3.0:1');
+        assert(ratio('#b45309', '#ffffff') >= 3.0, 'chart suhu vs card harus >= 3.0:1');
+        assert(ratio('#1d5fa7', '#ffffff') >= 3.0, 'chart udara vs card harus >= 3.0:1');
     });
 
-    console.log('\n== Integrasi Runtime DOM & Navigasi 4 Menu (app.js) ==');
-    await test('simulasi penuh app.js: navigasi 4 menu, validasi inline kamera, CNN Belum Dilatih, & isolasi prediksi LSTM', async () => {
+    console.log('\n== Integrasi Runtime DOM & Navigasi 5 Menu (app.js) ==');
+    await test('simulasi penuh app.js: jam WIB, 3 grafik terpisah, navigasi 5 menu, History, IP Portal Kamera aman, & isolasi prediksi LSTM', async () => {
         const elements = {};
         const navLinks = [];
         function makeEl(id, tag = 'div', dataset = {}) {
@@ -553,6 +592,7 @@ function rec(dayIdx, width, extra) {
                     contains(c) { return this._set.has(c); }
                 },
                 setAttribute(k, v) { this.attrs[k] = String(v); },
+                getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
                 removeAttribute(k) { delete this.attrs[k]; },
                 appendChild(ch) { this.children.push(ch); return ch; },
                 addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
@@ -574,30 +614,29 @@ function rec(dayIdx, width, extra) {
         // Buat seluruh elemen ber-ID dari index.html
         const htmlIds = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
         htmlIds.forEach(id => makeEl(id));
-        ['tanah', 'udara', 'suhu', 'pompa'].forEach(v => {
-            const b = makeEl('', 'button', { v });
-            b._closest = b;
-            elements.segMetric.children.push(b);
-        });
-        ['0', '60', '300', '900'].forEach(v => {
-            const b = makeEl('', 'button', { v });
-            b._closest = b;
-            elements.segWindow.children.push(b);
-        });
-        ['stream', 'snap'].forEach(v => {
+        ['stream', 'foto'].forEach(v => {
             const b = makeEl('', 'button', { v });
             b._closest = b;
             elements.segCam.children.push(b);
         });
-        ['dashboard', 'kamera', 'prediksi', 'ai'].forEach(page => {
+        ['dashboard', 'kamera', 'prediksi', 'history', 'ai'].forEach(page => {
             const a = makeEl('', 'a', { page });
             navLinks.push(a);
         });
+        elements.winSoil.value = '0';
+        elements.winTemp.value = '0';
+        elements.winAir.value = '0';
+        elements.logZone.value = 'all';
+        elements.logRange.value = '0';
+        elements.logAgg.value = '0';
         elements.galFilter.value = 'all';
+        elements.galSource.value = 'all';
 
+        let copiedText = '';
         const domWin = makeSandbox();
         const w = domWin.win;
-        w.location = { hash: '#dashboard', protocol: 'http:' };
+        w.location = { hash: '#dashboard', protocol: 'http:', host: '127.0.0.1:8080' };
+        w.navigator = { clipboard: { writeText: async txt => { copiedText = String(txt); } } };
         w.scrollTo = () => {};
         w.addEventListener = (ev, fn) => { (w._listeners = w._listeners || {})[ev] = fn; };
         w.document = {
@@ -610,7 +649,7 @@ function rec(dayIdx, width, extra) {
         };
         global.document = w.document;
         global.location = w.location;
-        vm.runInContext('var document = window.document; var location = window.location; var scrollTo = window.scrollTo; var addEventListener = window.addEventListener;', w);
+        vm.runInContext('var document = window.document; var location = window.location; var navigator = window.navigator; var scrollTo = window.scrollTo; var addEventListener = window.addEventListener;', w);
 
         domWin.load('js/firebase-config.js');
         domWin.load('js/dataset.js');
@@ -622,15 +661,19 @@ function rec(dayIdx, width, extra) {
         w.GrowthStore.start = () => {};
         domWin.load('js/app.js');
 
-        // 1. Verifikasi halaman awal Dashboard
+        // 1. Verifikasi halaman awal Dashboard + jam WIB real-time
         eq(elements['p-dashboard'].hidden, false);
         eq(elements['p-kamera'].hidden, true);
         eq(elements['p-prediksi'].hidden, true);
+        eq(elements['p-history'].hidden, true);
         eq(elements['p-ai'].hidden, true);
+        assert(/^\d{2}:\d{2}:\d{2} WIB$/.test(elements.wibClock.textContent), 'jam WIB header harus berformat HH:MM:SS WIB: ' + elements.wibClock.textContent);
+        assert(elements.wibDate.textContent.length >= 8, 'tanggal WIB header harus terisi: ' + elements.wibDate.textContent);
 
         // Masukkan data sensor & data lebar daun nyata (tanpa klasifikasi CNN)
         const now = Date.now();
         w.DatasetStore.setRecords([
+            { t: now - 120000, tanah: 58, udara: 64, suhu: 21.8, relayActual: true, source: 'live' },
             { t: now - 10000, tanah: 72, udara: 68, suhu: 22.5, relayActual: false, source: 'live' }
         ], 'live');
         w.GrowthStore.ingestFromRTDB([rec(0, 118.4), rec(1, 124.6)]);
@@ -638,10 +681,33 @@ function rec(dayIdx, width, extra) {
         eq(elements.vSoil.textContent, '72');
         eq(elements.vLeaf.textContent, '124.6');
         eq(elements.bLeaf.textContent, 'CNN: BELUM ADA MODEL');
-        eq(elements.teleStatBar.children.length, 4);
+
+        // Verifikasi 3 kartu grafik terpisah (Tanah, Suhu, Udara)
+        eq(elements.vChartSoil.textContent, '72%');
+        eq(elements.bChartSoil.textContent, 'Optimal');
+        eq(elements.statSoil.children.length, 4);
+        assert(elements.chSoil.innerHTML.includes('<svg'), 'grafik tanah harus merender SVG');
+        assert(elements.rangeSoil.textContent.includes('WIB'), 'rentang waktu tanah harus memuat WIB');
+
+        eq(elements.vChartTemp.textContent, '22.5°C');
+        eq(elements.bChartTemp.textContent, 'Optimal');
+        eq(elements.statTemp.children.length, 4);
+        assert(elements.chTemp.innerHTML.includes('<svg'), 'grafik suhu harus merender SVG');
+
+        eq(elements.vChartAir.textContent, '68%');
+        eq(elements.bChartAir.textContent, 'Optimal');
+        eq(elements.statAir.children.length, 4);
+        assert(elements.chAir.innerHTML.includes('<svg'), 'grafik udara harus merender SVG');
         eq(elements.leafStatBar.children.length, 4);
 
-        // 2. Navigasi ke Kamera & CNN
+        // Uji pemilih rentang waktu independen pada grafik tanah (60 detik -> hanya 1 sampel terbaru)
+        elements.winSoil.value = '60';
+        elements.winSoil.dispatch('change');
+        assert(elements.rangeSoil.textContent.includes('1 menit terakhir'), 'label rentang tanah harus berubah ke 1 menit terakhir');
+        eq(elements.statSoil.children[0].children[1].textContent, '1', 'sampel tanah dalam 1 menit harus 1');
+        eq(elements.statTemp.children[0].children[1].textContent, '2', 'sampel suhu tetap 2 (independen)');
+
+        // 2. Navigasi ke Kamera & CNN + uji IP Portal Kamera anti-XSS
         w.location.hash = '#kamera';
         w._listeners.hashchange();
         eq(elements['p-kamera'].hidden, false);
@@ -650,6 +716,15 @@ function rec(dayIdx, width, extra) {
         eq(elements.classList.children.length, 4);
         eq(elements.cnnSupportMeta.children.length, 4);
         eq(elements.cnnModelMeta.children.length, 4);
+        assert(elements.camLanInfo.textContent.includes('HTTP LAN'), 'info portal harus menyebut HTTP LAN');
+        assert(!elements.camLanInfo.textContent.includes('Colab'), 'info portal tidak boleh memuat referensi Colab');
+
+        // Tolak payload XSS javascript: pada IP Portal
+        elements.camIp.value = 'javascript:alert(1)';
+        elements.camIp.dispatch('input');
+        eq(elements.camPortalLink.hidden, true, 'tautan portal wajib tersembunyi untuk payload javascript:');
+        eq(elements.camPortalLink.getAttribute('href'), null, 'href tautan portal wajib kosong untuk payload javascript:');
+        eq(elements.camPortalCopy.disabled, true, 'tombol salin portal wajib nonaktif untuk input tidak valid');
 
         // Uji validasi inline IP kamera tidak valid -> valid
         elements.camIp.value = 'http://bad_url/evil';
@@ -661,6 +736,17 @@ function rec(dayIdx, width, extra) {
         elements.camIp.dispatch('input');
         eq(elements.camError.hidden, true);
         assert(!elements.camIp.classList.contains('is-invalid'), 'is-invalid harus bersih saat input diubah');
+        eq(elements.camActiveIp.textContent, '192.168.1.50:8080');
+        eq(elements.camPortalUrl.textContent, 'http://192.168.1.50:8080');
+        eq(elements.camPortalLink.hidden, false);
+        eq(elements.camPortalLink.getAttribute('href'), 'http://192.168.1.50:8080');
+        eq(elements.camPortalLink.getAttribute('target'), '_blank');
+        eq(elements.camPortalLink.getAttribute('rel'), 'noopener noreferrer');
+        eq(elements.camPortalCopy.disabled, false);
+        elements.camPortalCopy.dispatch('click');
+        await Promise.resolve();
+        eq(copiedText, 'http://192.168.1.50:8080', 'tombol salin portal wajib menyalin URL http://192.168.1.50:8080');
+
         elements.camGo.dispatch('click');
         assert(elements.camImg.src.startsWith('http://192.168.1.50:8080/stream?t='), 'port kustom kamera harus dipertahankan: ' + elements.camImg.src);
 
@@ -671,11 +757,25 @@ function rec(dayIdx, width, extra) {
         eq(elements.fcBadge.textContent, 'Menunggu data');
         eq(elements.fcRetrain.disabled, true);
 
-        // 4. Navigasi ke AI Assistant (paling bawah)
+        // 4. Navigasi ke menu History tersendiri (filter, pencarian, paginasi)
+        w.location.hash = '#history';
+        w._listeners.hashchange();
+        eq(elements['p-history'].hidden, false);
+        eq(elements['p-prediksi'].hidden, true);
+        eq(elements.histStatBar.children.length, 4);
+        eq(elements.logBody.children.length, 2, 'tabel History harus memuat 2 baris telemetri');
+        assert(elements.logPageInfo.textContent.includes('2 baris'), 'pager History harus menampilkan 2 baris');
+        elements.logZone.value = 'dry';
+        elements.logZone.dispatch('change');
+        eq(elements.logBody.children.length, 1, 'filter zona Kering harus menyisakan 1 baris');
+        elements.logZone.value = 'all';
+        elements.logZone.dispatch('change');
+
+        // 5. Navigasi ke AI Assistant (paling bawah)
         w.location.hash = '#ai';
         w._listeners.hashchange();
         eq(elements['p-ai'].hidden, false);
-        eq(elements['p-prediksi'].hidden, true);
+        eq(elements['p-history'].hidden, true);
     });
 
     console.log('\n== Regression: race condition, leak, & data integrity ==');
@@ -858,16 +958,17 @@ function rec(dayIdx, width, extra) {
         assert(ans.includes('50–70%'), 'jawaban AI harus memuat rentang konfigurasi 50–70%: ' + ans);
     });
 
-    await test('kepatuhan UI/UX & aksesibilitas: bebas em dash, color-scheme dark, target 44px, reduced-motion, forced-colors', () => {
+    await test('kepatuhan UI/UX & aksesibilitas: bebas em dash, color-scheme light, target 44px, reduced-motion, forced-colors', () => {
         const css = read('css/app.css');
         const aiJs = read('js/ai-assistant.js');
         assert(!html.includes('—'), 'index.html tidak boleh mengandung em dash');
         assert(!appJs.includes('—'), 'js/app.js tidak boleh mengandung em dash');
         assert(!aiJs.includes('—'), 'js/ai-assistant.js tidak boleh mengandung em dash');
-        assert(html.includes('<meta name="color-scheme" content="dark">'), 'meta color-scheme harus dark');
+        assert(html.includes('<meta name="color-scheme" content="light">'), 'meta color-scheme harus light');
         assert(html.includes('class="skip-link visually-hidden"'), 'harus ada skip link');
         assert(html.includes('<th scope="col">'), 'header tabel wajib memakai scope="col"');
-        assert(css.includes('color-scheme: dark;'), 'CSS :root wajib menyetel color-scheme: dark');
+        assert(html.includes('id="histTableWrap" tabindex="0" role="region"'), 'kontainer tabel History wajib scrollable aksesibel');
+        assert(css.includes('color-scheme: light;'), 'CSS :root wajib menyetel color-scheme: light');
         assert(css.includes('--line-strong:'), 'CSS wajib menyediakan border kontras --line-strong');
         assert(css.includes('min-height: 44px;'), 'target sentuh kontrol wajib >= 44px');
         assert(css.includes('@media (prefers-reduced-motion: reduce)'), 'CSS wajib menghormati prefers-reduced-motion');
@@ -943,7 +1044,7 @@ function rec(dayIdx, width, extra) {
         assert(seenReloadUrl.includes('reload=1'), 'forceReload wajib mengirim query reload=1: ' + seenReloadUrl);
     });
 
-    await test('Kamera: isValidCameraHost menolak IPv4 & port tidak valid serta snapshot batal saat pindah halaman', () => {
+    await test('Kamera: isValidCameraHost menolak IPv4, port, & skema XSS berbahaya serta menerima host valid', () => {
         const s = makeSandbox();
         s.load('js/firebase-config.js');
         const Sec = s.win.SecurityUtils;
@@ -951,6 +1052,11 @@ function rec(dayIdx, width, extra) {
         eq(Sec.isValidCameraHost('192.168.1.300'), null, 'IPv4 192.168.1.300 wajib ditolak');
         eq(Sec.isValidCameraHost('192.168.1.50:99999'), null, 'port > 65535 wajib ditolak');
         eq(Sec.isValidCameraHost('192.168.1.50:0'), null, 'port 0 wajib ditolak');
+        eq(Sec.isValidCameraHost('javascript:alert(1)'), null, 'javascript: wajib ditolak');
+        eq(Sec.isValidCameraHost('vbscript:80'), null, 'vbscript: wajib ditolak');
+        eq(Sec.isValidCameraHost('data:text/html,<script>alert(1)</script>'), null, 'data: wajib ditolak');
+        eq(Sec.isValidCameraHost('ws://192.168.1.50:81'), null, 'ws:// wajib ditolak');
+        eq(Sec.isValidCameraHost('169.254.169.254'), null, 'link-local metadata wajib ditolak');
         eq(Sec.isValidCameraHost('192.168.1.50:8080'), '192.168.1.50:8080');
         eq(Sec.isValidCameraHost('esp32cam.local'), 'esp32cam.local');
     });

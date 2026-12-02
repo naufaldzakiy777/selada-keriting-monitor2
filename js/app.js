@@ -20,22 +20,69 @@
 
     const PAGES = {
         dashboard: { title: 'Dashboard', sub: 'Sensor, pompa, dan lebar daun secara real-time' },
-        kamera: { title: 'Kamera & CNN', sub: 'Pantauan kamera dan klasifikasi tahap tumbuh' },
+        kamera: { title: 'Kamera & CNN', sub: 'Pantauan kamera, IP portal lokal, dan klasifikasi tahap tumbuh' },
         prediksi: { title: 'Prediksi LSTM', sub: 'Perkiraan lebar daun 4 hari ke depan' },
+        history: { title: 'History', sub: 'Riwayat pengamatan telemetri sensor, filter zona, dan ekspor data' },
         ai: { title: 'AI Assistant', sub: 'Tanya jawab agronomi selada keriting' }
     };
 
     let activePage = 'dashboard';
-    let teleMetric = 'tanah';
-    let teleWindow = 0;
+    const teleWindows = { tanah: 0, suhu: 0, udara: 0 };
     let lastForecast = null;
+    let clockTimer = null;
 
     // Format waktu (WIB)
     const TZ = 'Asia/Jakarta';
     const fmtClock = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: TZ });
     const fmtHM = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ });
     const fmtDay = t => new Date(t).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', timeZone: TZ });
+    const fmtFullDate = t => new Date(t).toLocaleDateString('id-ID', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: TZ });
     const fmtDayTime = t => fmtDay(t) + ' ' + fmtHM(t);
+
+    function updateClock() {
+        const now = new Date();
+        const clockEl = $('#wibClock');
+        const dateEl = $('#wibDate');
+        if (clockEl) {
+            clockEl.textContent = fmtClock(now) + ' WIB';
+            if (typeof clockEl.setAttribute === 'function') {
+                clockEl.setAttribute('datetime', now.toISOString());
+            }
+        }
+        if (dateEl) {
+            dateEl.textContent = fmtFullDate(now);
+        }
+    }
+
+    async function copyTextSafe(text) {
+        if (!text) return false;
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            try {
+                await navigator.clipboard.writeText(text);
+                return true;
+            } catch (_) {}
+        }
+        if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
+            const prev = document.activeElement;
+            const field = document.createElement('textarea');
+            field.value = text;
+            field.setAttribute('readonly', '');
+            field.style.position = 'fixed';
+            field.style.top = '0';
+            field.style.opacity = '0';
+            document.body.appendChild(field);
+            field.select();
+            try {
+                return Boolean(document.execCommand('copy'));
+            } catch (_) {
+                return false;
+            } finally {
+                field.remove();
+                if (prev && typeof prev.focus === 'function') prev.focus();
+            }
+        }
+        return false;
+    }
 
     // Utilitas UI
     function setBadge(el, text, tone) {
@@ -273,59 +320,148 @@
         }
     }
 
-    const TELE = {
-        tanah: { label: 'Tanah', unit: '%', color: 'var(--accent)', get: r => r.tanah, yMin: 0, yMax: 100 },
-        udara: { label: 'Udara', unit: '%', color: 'var(--blue)', get: r => r.udara, yMin: 0, yMax: 100 },
-        suhu: { label: 'Suhu', unit: '°C', color: 'var(--amber)', get: r => r.suhu },
-        pompa: { label: 'Pompa', unit: '', color: 'var(--rose)', get: r => (typeof r.relayActual === 'boolean' ? (r.relayActual ? 1 : 0) : null), yMin: 0, yMax: 1, step: true }
+    const WIN_LABELS = {
+        0: 'Semua waktu',
+        60: '1 menit terakhir',
+        300: '5 menit terakhir',
+        900: '15 menit terakhir',
+        3600: '1 jam terakhir'
     };
 
-    function renderTeleChart() {
-        const m = TELE[teleMetric];
-        const rows = DS.getWindow(teleWindow);
-        const rawPts = rows.map(r => [r.t, m.get(r)]).filter(p => p[1] !== null && Number.isFinite(p[1]));
-        const isPump = teleMetric === 'pompa';
-        if (isPump) {
-            const onCnt = rawPts.filter(p => p[1] >= 0.5).length;
-            const offCnt = rawPts.length - onCnt;
-            const lastRaw = rawPts.length ? rawPts[rawPts.length - 1] : null;
-            renderStatBar($('#teleStatBar'), [
-                ['Sampel', String(rawPts.length)],
-                ['Siklus ON', onCnt + ' sampel'],
-                ['Siklus OFF', offCnt + ' sampel'],
-                ['Status Terakhir', lastRaw ? (lastRaw[1] >= 0.5 ? 'ON' : 'OFF') : '--']
-            ]);
-        } else {
-            let min = Infinity, max = -Infinity, sum = 0;
-            rawPts.forEach(p => {
-                if (p[1] < min) min = p[1];
-                if (p[1] > max) max = p[1];
-                sum += p[1];
-            });
-            const avg = rawPts.length ? (sum / rawPts.length) : null;
-            const fmtNum = v => (Math.round(v * 10) / 10) + m.unit;
-            renderStatBar($('#teleStatBar'), [
-                ['Sampel', String(rawPts.length)],
-                ['Minimum', rawPts.length ? fmtNum(min) : '--'],
-                ['Rata-rata', avg !== null ? fmtNum(avg) : '--'],
-                ['Maksimum', rawPts.length ? fmtNum(max) : '--']
-            ]);
+    const TELE_CARDS = {
+        tanah: {
+            label: 'Kelembapan Tanah',
+            unit: '%',
+            color: 'var(--accent)',
+            get: r => r.tanah,
+            fmtVal: v => Math.round(v) + '%',
+            yMin: 0,
+            yMax: 100,
+            valSel: '#vChartSoil',
+            badgeSel: '#bChartSoil',
+            winSel: '#winSoil',
+            rangeSel: '#rangeSoil',
+            statSel: '#statSoil',
+            chartSel: '#chSoil',
+            roSel: '#roSoil',
+            statusOf: v => {
+                const z = DS.zoneOf(v);
+                return [DS.zoneLabel(z), z === 'ok' ? 'ok' : 'warn'];
+            }
+        },
+        suhu: {
+            label: 'Suhu Udara',
+            unit: '°C',
+            color: 'var(--amber)',
+            get: r => r.suhu,
+            fmtVal: v => v.toFixed(1) + '°C',
+            valSel: '#vChartTemp',
+            badgeSel: '#bChartTemp',
+            winSel: '#winTemp',
+            rangeSel: '#rangeTemp',
+            statSel: '#statTemp',
+            chartSel: '#chTemp',
+            roSel: '#roTemp',
+            statusOf: v => [
+                v < 15 ? 'Dingin' : (v > 24 ? (v > 28 ? 'Panas' : 'Hangat') : 'Optimal'),
+                v >= 15 && v <= 24 ? 'ok' : (v > 28 ? 'err' : 'warn')
+            ]
+        },
+        udara: {
+            label: 'Kelembapan Udara',
+            unit: '%',
+            color: 'var(--blue)',
+            get: r => r.udara,
+            fmtVal: v => Math.round(v) + '%',
+            yMin: 0,
+            yMax: 100,
+            valSel: '#vChartAir',
+            badgeSel: '#bChartAir',
+            winSel: '#winAir',
+            rangeSel: '#rangeAir',
+            statSel: '#statAir',
+            chartSel: '#chAir',
+            roSel: '#roAir',
+            statusOf: v => [
+                v < 60 ? 'Kering' : (v > 80 ? 'Lembap' : 'Optimal'),
+                v >= 60 && v <= 80 ? 'ok' : 'warn'
+            ]
         }
+    };
+
+    function renderSingleTeleChart(key) {
+        const m = TELE_CARDS[key];
+        if (!m) return;
+        const winSec = teleWindows[key] || 0;
+        const winLabel = WIN_LABELS[winSec] || 'Semua waktu';
+        const latest = DS.getLatest();
+        const latestVal = latest ? m.get(latest) : null;
+
+        if (key === 'tanah' && $('#subChartSoil')) {
+            const S = Cfg.get();
+            $('#subChartSoil').textContent = `Target histeresis ${S.dry}–${S.wet}%`;
+        }
+
+        const valEl = $(m.valSel);
+        const badgeEl = $(m.badgeSel);
+        if (latestVal !== null && Number.isFinite(latestVal)) {
+            if (valEl) valEl.textContent = m.fmtVal(latestVal);
+            const [stText, stTone] = m.statusOf(latestVal);
+            setBadge(badgeEl, stText, stTone);
+        } else {
+            if (valEl) valEl.textContent = '--';
+            setBadge(badgeEl, 'NO DATA', 'muted');
+        }
+
+        const rows = DS.getWindow(winSec);
+        const rawPts = rows.map(r => [r.t, m.get(r)]).filter(p => p[1] !== null && Number.isFinite(p[1]));
+        let min = Infinity, max = -Infinity, sum = 0;
+        rawPts.forEach(p => {
+            if (p[1] < min) min = p[1];
+            if (p[1] > max) max = p[1];
+            sum += p[1];
+        });
+        const avg = rawPts.length ? (sum / rawPts.length) : null;
+        const fmtNum = v => (Math.round(v * 10) / 10) + m.unit;
+        renderStatBar($(m.statSel), [
+            ['Sampel', String(rawPts.length)],
+            ['Minimum', rawPts.length ? fmtNum(min) : '--'],
+            ['Rata-rata', avg !== null ? fmtNum(avg) : '--'],
+            ['Maksimum', rawPts.length ? fmtNum(max) : '--']
+        ]);
+
+        const rangeEl = $(m.rangeSel);
+        if (rangeEl) {
+            if (rawPts.length >= 2) {
+                rangeEl.textContent = `Rentang waktu: ${winLabel} · ${fmtHM(rawPts[0][0])}–${fmtHM(rawPts[rawPts.length - 1][0])} WIB`;
+            } else if (rawPts.length === 1) {
+                rangeEl.textContent = `Rentang waktu: ${winLabel} · ${fmtClock(rawPts[0][0])} WIB`;
+            } else {
+                rangeEl.textContent = `Rentang waktu: ${winLabel} · menunggu data`;
+            }
+        }
+
         const pts = downsample(rawPts, 500);
         const last = pts.length ? pts[pts.length - 1] : null;
-        const fmt = isPump ? (v => (v >= 0.5 ? 'ON' : 'OFF')) : undefined;
-        drawChart($('#chTele'), {
+        const host = $(m.chartSel);
+        if (!host) return;
+        drawChart(host, {
             label: 'Grafik ' + m.label,
-            series: [{ label: m.label, color: m.color, pts: pts, step: m.step }],
-            yMin: m.yMin, yMax: m.yMax,
-            yTicks: isPump ? [0, 1] : undefined,
-            yFmt: fmt,
+            series: [{ label: m.label, color: m.color, pts: pts }],
+            yMin: m.yMin,
+            yMax: m.yMax,
             unit: m.unit,
             xFmt: fmtHM,
-            empty: isPump ? 'Belum ada feedback relay dari ESP32' : 'NO DATA · menunggu telemetri sensor',
-            readout: $('#roTele'),
-            defaultReadout: last ? `Terakhir: ${fmt ? fmt(last[1]) : last[1]}${m.unit} · ${fmtClock(last[0])}` : ''
+            empty: 'NO DATA · menunggu telemetri sensor',
+            readout: $(m.roSel),
+            defaultReadout: last ? `Terakhir: ${last[1]}${m.unit} · ${fmtClock(last[0])} WIB` : ''
         });
+    }
+
+    function renderTeleCharts() {
+        renderSingleTeleChart('tanah');
+        renderSingleTeleChart('suhu');
+        renderSingleTeleChart('udara');
     }
 
     function renderLeafChart() {
@@ -352,6 +488,7 @@
 
     function renderLog() {
         const body = $('#logBody');
+        if (!body) return;
         body.textContent = '';
         const q = DS.queryHistory({
             search: $('#logSearch') ? $('#logSearch').value : '',
@@ -360,6 +497,18 @@
             agg: $('#logAgg') ? $('#logAgg').value === '1' : false,
             per: 10
         });
+        const allRows = DS.getAll();
+        const zoneShare = DS.calculateZoneShare(q.allFiltered);
+        const srcLabel = allRows.length
+            ? (DS.source === 'live' ? 'Live RTDB' : 'Cache Offline')
+            : 'Belum ada';
+        renderStatBar($('#histStatBar'), [
+            ['Total Rekaman', String(allRows.length)],
+            ['Hasil Filter', String(q.total)],
+            ['Zona Optimal', q.allFiltered.length ? zoneShare.ok + '%' : '--'],
+            ['Sumber Data', srcLabel]
+        ]);
+
         const pageInfo = $('#logPageInfo');
         if (pageInfo) pageInfo.textContent = `Halaman ${q.page} dari ${q.totalPages} (${q.total} baris)`;
         if ($('#logPrev')) $('#logPrev').disabled = q.page <= 1;
@@ -370,7 +519,7 @@
             const td = document.createElement('td');
             td.colSpan = 6;
             td.className = 'empty-row';
-            td.textContent = DS.getAll().length ? 'Tidak ada rekaman yang cocok dengan filter.' : 'Belum ada telemetri.';
+            td.textContent = allRows.length ? 'Tidak ada rekaman yang cocok dengan filter.' : 'Belum ada telemetri.';
             tr.appendChild(td);
             body.appendChild(tr);
             return;
@@ -378,7 +527,7 @@
         q.rows.forEach(r => {
             const tr = document.createElement('tr');
             const relay = typeof r.relayActual === 'boolean' ? (r.relayActual ? 'ON' : 'OFF') : '--';
-            const timeLbl = r.samples ? `${fmtDayTime(r.t)} (${r.samples}x)` : fmtClock(r.t);
+            const timeLbl = r.samples ? `${fmtDayTime(r.t)} (${r.samples}x)` : `${fmtDay(r.t)} ${fmtClock(r.t)}`;
             [timeLbl, r.tanah + '%', r.udara + '%', r.suhu.toFixed(1) + '°C', DS.zoneLabel(DS.zoneOf(r.tanah)), relay].forEach((v, idx) => {
                 const td = document.createElement('td');
                 if (idx === 4) td.className = 'cell-text';
@@ -387,6 +536,10 @@
             });
             body.appendChild(tr);
         });
+    }
+
+    function renderHistory() {
+        renderLog();
     }
 
     function syncConfigForm() {
@@ -399,31 +552,14 @@
     }
 
     function renderDashboard() {
+        updateClock();
         renderKPIs();
-        renderTeleChart();
+        renderTeleCharts();
         renderLeafChart();
-        renderLog();
         syncConfigForm();
     }
 
-    function bindDashboard() {
-        setSeg($('#segMetric'), teleMetric);
-        setSeg($('#segWindow'), teleWindow);
-        $('#segMetric').addEventListener('click', e => {
-            const b = e.target.closest('button');
-            if (!b) return;
-            teleMetric = b.dataset.v;
-            setSeg($('#segMetric'), teleMetric);
-            renderTeleChart();
-        });
-        $('#segWindow').addEventListener('click', e => {
-            const b = e.target.closest('button');
-            if (!b) return;
-            teleWindow = Number(b.dataset.v);
-            setSeg($('#segWindow'), teleWindow);
-            renderTeleChart();
-        });
-
+    function bindHistory() {
         const resetLogPageAndRender = () => {
             DS.H.page = 1;
             renderLog();
@@ -435,29 +571,41 @@
         if ($('#logPrev')) $('#logPrev').addEventListener('click', () => { DS.H.page = Math.max(1, DS.H.page - 1); renderLog(); });
         if ($('#logNext')) $('#logNext').addEventListener('click', () => { DS.H.page += 1; renderLog(); });
 
-        $('#btnCsv').addEventListener('click', () => {
-            const q = DS.queryHistory();
-            if (!q.allFiltered.length) { toast('Belum ada data untuk diunduh'); return; }
-            const blob = new Blob([DS.toCSV(q.allFiltered)], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'telemetri_kelompok5.csv';
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-        });
-        $('#btnCopy').addEventListener('click', async () => {
-            const q = DS.queryHistory();
-            const rows = q.allFiltered.slice(0, 100);
-            if (!rows.length) { toast('Belum ada data untuk disalin'); return; }
-            try {
-                await navigator.clipboard.writeText(JSON.stringify(rows, null, 2));
-                toast('JSON disalin');
-            } catch (_) {
-                toast('Browser menolak akses clipboard');
-            }
+        if ($('#btnCsv')) {
+            $('#btnCsv').addEventListener('click', () => {
+                const q = DS.queryHistory();
+                if (!q.allFiltered.length) { toast('Belum ada data untuk diunduh'); return; }
+                const blob = new Blob([DS.toCSV(q.allFiltered)], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'telemetri_kelompok5.csv';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            });
+        }
+        if ($('#btnCopy')) {
+            $('#btnCopy').addEventListener('click', async () => {
+                const q = DS.queryHistory();
+                const rows = q.allFiltered.slice(0, 100);
+                if (!rows.length) { toast('Belum ada data untuk disalin'); return; }
+                const ok = await copyTextSafe(JSON.stringify(rows, null, 2));
+                toast(ok ? 'JSON disalin' : 'Browser menolak akses clipboard');
+            });
+        }
+    }
+
+    function bindDashboard() {
+        Object.keys(TELE_CARDS).forEach(key => {
+            const sel = $(TELE_CARDS[key].winSel);
+            if (!sel) return;
+            sel.value = String(teleWindows[key]);
+            sel.addEventListener('change', () => {
+                teleWindows[key] = Number(sel.value) || 0;
+                renderSingleTeleChart(key);
+            });
         });
 
         // Pengelolaan Konfigurasi Sistem & Koneksi Firebase RTDB (Non-Destruktif)
@@ -578,6 +726,59 @@
     let dsUploading = false;
     let galPage = 1;
 
+    function buildSafePortalUrl(raw) {
+        const host = Sec.isValidCameraHost(raw);
+        if (!host) return null;
+        try {
+            const parsed = new URL('http://' + host);
+            if (parsed.protocol !== 'http:') return null;
+            return { host: host, url: 'http://' + host };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function updateCamPortalInfo(rawVal) {
+        const raw = rawVal !== undefined ? String(rawVal) : ($('#camIp') ? $('#camIp').value : (Cfg.get().camIp || ''));
+        const trimmed = raw.trim();
+        const safe = buildSafePortalUrl(trimmed);
+        const ipEl = $('#camActiveIp');
+        const urlEl = $('#camPortalUrl');
+        const linkEl = $('#camPortalLink');
+        const copyBtn = $('#camPortalCopy');
+        const lanEl = $('#camLanInfo');
+
+        if (lanEl) {
+            if (location.protocol === 'https:') {
+                lanEl.textContent = 'Akses HTTPS aktif: buka portal HTTP kamera di tab baru pada jaringan Wi-Fi lokal yang sama.';
+            } else {
+                const hostLbl = location.host ? ` (${location.host})` : '';
+                lanEl.textContent = `Akses HTTP LAN lokal aktif${hostLbl}: stream dan portal kamera dapat diakses langsung.`;
+            }
+        }
+
+        if (safe) {
+            if (ipEl) ipEl.textContent = safe.host;
+            if (urlEl) urlEl.textContent = safe.url;
+            if (linkEl) {
+                linkEl.setAttribute('href', safe.url);
+                linkEl.setAttribute('target', '_blank');
+                linkEl.setAttribute('rel', 'noopener noreferrer');
+                linkEl.hidden = false;
+            }
+            if (copyBtn) copyBtn.disabled = false;
+        } else {
+            if (ipEl) ipEl.textContent = trimmed ? 'Format ditolak' : 'Belum diatur';
+            if (urlEl) urlEl.textContent = trimmed ? 'Alamat tidak lolos validasi host' : 'Masukkan IP kamera valid (mis. 192.168.1.50)';
+            if (linkEl) {
+                linkEl.removeAttribute('href');
+                linkEl.hidden = true;
+            }
+            if (copyBtn) copyBtn.disabled = true;
+        }
+        return safe;
+    }
+
     function renderCamNodeMeta() {
         const n = cam.node;
         renderStatBar($('#camNodeMeta'), [
@@ -675,6 +876,7 @@
         const streamHost = host.includes(':') ? host : name + ':81';
         Cfg.get().camIp = host;
         Cfg.save();
+        updateCamPortalInfo(host);
 
         camStop();
         const reqToken = ++cam.reqToken;
@@ -1326,6 +1528,7 @@
     }
 
     function renderCamera() {
+        updateCamPortalInfo($('#camIp') ? $('#camIp').value : (Cfg.get().camIp || ''));
         renderCamNodeMeta();
         renderClasses();
         renderDatasetStats();
@@ -1335,12 +1538,27 @@
 
     function bindCamera() {
         $('#camIp').value = Cfg.get().camIp || '';
+        updateCamPortalInfo($('#camIp').value);
         setSeg($('#segCam'), cam.mode);
         if (location.protocol === 'https:') $('#camHint').hidden = false;
         $('#camGo').addEventListener('click', camStart);
         $('#camOff').addEventListener('click', () => camStop());
-        $('#camIp').addEventListener('input', () => setCamError(''));
+        $('#camIp').addEventListener('input', () => {
+            setCamError('');
+            updateCamPortalInfo($('#camIp').value);
+        });
         $('#camIp').addEventListener('keydown', e => { if (e.key === 'Enter') camStart(); });
+        if ($('#camPortalCopy')) {
+            $('#camPortalCopy').addEventListener('click', async () => {
+                const safe = buildSafePortalUrl($('#camIp') ? $('#camIp').value : (Cfg.get().camIp || ''));
+                if (!safe) {
+                    toast('Masukkan IP kamera valid terlebih dahulu');
+                    return;
+                }
+                const ok = await copyTextSafe(safe.url);
+                toast(ok ? 'URL portal kamera disalin' : 'Browser menolak akses clipboard');
+            });
+        }
         $('#segCam').addEventListener('click', e => {
             const b = e.target.closest('button');
             if (!b) return;
@@ -1695,6 +1913,7 @@
         if (id === 'dashboard') renderDashboard();
         else if (id === 'kamera') renderCamera();
         else if (id === 'prediksi') renderForecast(false);
+        else if (id === 'history') renderHistory();
         else if (id === 'ai') AI.render($('#aiThread'));
     }
 
@@ -1725,13 +1944,20 @@
 
     // Inisialisasi
     function init() {
+        updateClock();
+        if (!clockTimer) {
+            clockTimer = setInterval(updateClock, 1000);
+            if (clockTimer && typeof clockTimer.unref === 'function') clockTimer.unref();
+        }
         bindDashboard();
+        bindHistory();
         bindCamera();
         bindForecast();
         bindAI();
 
         DS.onChange(() => {
-            if (activePage === 'dashboard') { renderKPIs(); renderTeleChart(); renderLog(); }
+            if (activePage === 'dashboard') { renderKPIs(); renderTeleCharts(); }
+            else if (activePage === 'history') { renderHistory(); }
         });
         GS.onChange(() => {
             if (activePage === 'dashboard') { renderKPIs(); renderLeafChart(); }
@@ -1755,14 +1981,14 @@
             }
             clearTimeout(resizeTimer);
             resizeTimer = setTimeout(() => {
-                if (activePage === 'dashboard') { renderTeleChart(); renderLeafChart(); }
+                if (activePage === 'dashboard') { renderTeleCharts(); renderLeafChart(); }
                 else if (activePage === 'prediksi' && lastForecast) drawForecastChart(lastForecast, GS.daily());
                 else if (activePage === 'prediksi') drawForecastChart(null, GS.daily());
             }, 150);
         };
         if (typeof ResizeObserver !== 'undefined') {
             const ro = new ResizeObserver(rerender);
-            ['#chTele', '#chLeaf', '#chForecast'].forEach(s => {
+            ['#chSoil', '#chTemp', '#chAir', '#chLeaf', '#chForecast'].forEach(s => {
                 const el = $(s);
                 if (el) ro.observe(el);
             });

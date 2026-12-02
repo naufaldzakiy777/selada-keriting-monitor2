@@ -126,8 +126,9 @@
         isValidCameraHost(raw) {
             if (!raw || typeof raw !== 'string') return null;
             const trimmed = raw.trim();
-            if (/^(javascript|data|file|ftp):/i.test(trimmed)) return null;
-            if (/[<>";|&`$\s]/.test(trimmed)) return null;
+            if (/^(javascript|vbscript|data|file|ftp|about|blob|mailto):/i.test(trimmed)) return null;
+            if (trimmed.includes('://') && !/^https?:\/\//i.test(trimmed)) return null;
+            if (/[<>'"();\\|&`$\s]/.test(trimmed)) return null;
             const host = trimmed.replace(/^https?:\/\//i, '').replace(/[\/?#].*$/, '');
             if (!host) return null;
             const parts = host.split(':');
