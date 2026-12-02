@@ -5,11 +5,11 @@
   "functions": {
     "api/kelompok5/capture.py": {
       "maxDuration": 15,
-      "excludeFiles": "{tests,firmware,data}/**"
+      "excludeFiles": "{tests,firmware,data,models/tfjs}/**"
     },
     "api/kelompok5/dataset.py": {
       "maxDuration": 15,
-      "excludeFiles": "{tests,firmware,data}/**"
+      "excludeFiles": "{tests,firmware,data,models/tfjs}/**"
     }
   }
 }

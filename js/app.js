@@ -720,11 +720,31 @@
         }
     }
 
-    // Kamera & CNN + CNN Dataset Manager
+    // Kamera ESP32-CAM & Deteksi Kematangan Selada (ExG + MobileNetV2 TF.js)
     const cam = { running: false, mode: 'stream', timer: null, statusTimer: null, connectTimer: null, reqToken: 0, node: null };
-    let dsQueue = [];
-    let dsUploading = false;
-    let galPage = 1;
+
+    const DET_TF_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
+    const DET_MODEL_URL = 'models/tfjs/model.json';
+    const DET_CLASSES_URL = 'models/class_names.json';
+    const DET_DEFAULT_CLASSES = ['siap_panen', 'mendekati_panen', 'masa_pertumbuhan'];
+    const DET_MIN_GREEN_PCT = 2.5;
+    const DET_MIN_AREA_PX = 150;
+    const DET_MIN_WIDTH_PX = 12;
+    const DET_MIN_LUM = 20;
+
+    const det = {
+        tfPromise: null,
+        modelPromise: null,
+        model: null,
+        backend: '',
+        classNames: DET_DEFAULT_CLASSES.slice(),
+        reqToken: 0,
+        objectUrl: '',
+        lastSource: null,
+        lastSeg: null,
+        lastProbs: null,
+        lastSourceName: ''
+    };
 
     function buildSafePortalUrl(raw) {
         const host = Sec.isValidCameraHost(raw);
@@ -857,6 +877,7 @@
         img.removeAttribute('src');
         $('#camOff').hidden = true;
         $('#camGo').hidden = false;
+        if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
         setBadge($('#camBadge'), 'Terputus', 'muted');
         camShow(msg || 'Masukkan IP kamera untuk memulai.');
         renderCamNodeMeta();
@@ -906,6 +927,7 @@
             img.removeAttribute('src');
             $('#camOff').hidden = true;
             $('#camGo').hidden = false;
+            if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
             setBadge($('#camBadge'), 'Gagal', 'err');
             const httpsNote = location.protocol === 'https:'
                 ? ' Halaman HTTPS memblokir kamera HTTP lokal; buka lewat HTTP LAN.'
@@ -920,6 +942,7 @@
             setBadge($('#camBadge'), 'Live', 'ok');
             $('#camMsg').hidden = true;
             img.hidden = false;
+            if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = false;
         };
 
         if (cam.mode === 'stream') {
@@ -944,596 +967,705 @@
         }
     }
 
-    function renderClasses() {
-        const counts = GS.classCounts();
-        const st = GS.widthStats();
-        const total = GS.validRecords().length;
-        const modelSt = GS.getModelStatus();
-        const latestRec = GS.latest();
-        const hasModel = modelSt.available;
-        const statusLabel = modelSt.status || GS.CNN_SPEC.noModelLabel;
+    function getDetPxPerCm() {
+        const el = $('#detPxPerCm');
+        const v = el ? Sec.validateNumber(el.value, 1, 200, 10) : 10;
+        return v !== null ? v : 10;
+    }
 
-        renderStatBar($('#cnnSupportMeta'), [
-            ['Citra Valid', String(total)],
-            ['Rata-rata Lebar Daun', st.avg !== null ? st.avg.toFixed(1) + ' px' : '--'],
-            ['Rentang Lebar Daun', st.min !== null ? st.min.toFixed(1) + '–' + st.max.toFixed(1) + ' px' : '--'],
-            ['Status Model', statusLabel]
-        ]);
-
-        if ($('#cnnModelMeta')) {
-            const shapePrep = hasModel && modelSt.input_shape && modelSt.preprocessing
-                ? `${modelSt.input_shape.join('×')} · ${modelSt.preprocessing.color_mode} · ${modelSt.preprocessing.normalization}`
-                : '--';
-            let lastInferTxt = '--';
-            if (latestRec && latestRec.cls && CLASSES[latestRec.cls] && latestRec.cls !== 'bukan_selada') {
-                const cPct = latestRec.conf !== null && Number.isFinite(latestRec.conf) ? ` (${(latestRec.conf * 100).toFixed(1)}%)` : '';
-                const cTime = latestRec.classifiedAt ? fmtDayTime(latestRec.classifiedAt) : fmtDayTime(latestRec.t);
-                lastInferTxt = `${CLASSES[latestRec.cls].label}${cPct} · ${cTime}`;
+    function morphPass(mask, w, h, erode) {
+        const out = new Uint8Array(w * h);
+        for (let y = 1; y < h - 1; y++) {
+            const row = y * w;
+            for (let x = 1; x < w - 1; x++) {
+                let hit = erode ? 1 : 0;
+                for (let dy = -1; dy <= 1; dy++) {
+                    const nRow = (y + dy) * w;
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const v = mask[nRow + x + dx];
+                        if (erode && !v) { hit = 0; break; }
+                        if (!erode && v) { hit = 1; break; }
+                    }
+                    if ((erode && !hit) || (!erode && hit)) break;
+                }
+                out[row + x] = hit;
             }
-            renderStatBar($('#cnnModelMeta'), [
-                ['Model & Format', hasModel ? `${modelSt.binary_file || 'model_selada_v2.h5'} (${modelSt.model_version})` : 'model_selada_v2.h5 (Belum Ada)'],
-                ['Kelas Output', '3 Aktif · 1 BELUM TERSEDIA'],
-                ['Input & Preprocessing', shapePrep],
-                ['Inferensi Terakhir', lastInferTxt]
-            ]);
+        }
+        return out;
+    }
+
+    /**
+     * Segmentasi vegetasi daun selada nyata berbasis Excess Green Index (ExG = 2G - R - B)
+     * + ambang adaptif + morfologi opening/closing (konsisten dengan scripts/growth_cv_pipeline.py).
+     */
+    function segmentLettuceLeaf(rgba, w, h, origW, origH) {
+        const total = w * h;
+        const exg = new Float32Array(total);
+        let lumSum = 0;
+        let posCount = 0;
+        let posSum = 0;
+
+        for (let i = 0; i < total; i++) {
+            const o = i * 4;
+            const r = rgba[o];
+            const g = rgba[o + 1];
+            const b = rgba[o + 2];
+            lumSum += 0.299 * r + 0.587 * g + 0.114 * b;
+            const e = 2 * g - r - b;
+            exg[i] = e;
+            if (e > 0 && g > r && g > b) {
+                posCount++;
+                posSum += e;
+            }
         }
 
-        const list = $('#classList');
-        list.textContent = '';
-        const rows = [
-            ['siap_panen', 'Siap Panen', counts.siap_panen, 'ok', true],
-            ['mendekati_panen', 'Mendekati Panen', counts.mendekati_panen, 'warn', true],
-            ['masa_pertumbuhan', 'Masa Pertumbuhan', counts.masa_pertumbuhan, 'info', true],
-            ['bukan_selada', 'Bukan Selada', 0, 'muted', false]
-        ];
-        rows.forEach(r => {
-            const [k, lbl, count, tone, isActive] = r;
-            const pct = (isActive && total) ? Math.round((count / total) * 100) : 0;
-            const clsStat = st.byClass && st.byClass[k] ? st.byClass[k] : null;
-            const widthInfo = (isActive && clsStat && clsStat.avg !== null) ? ` · rata-rata ${clsStat.avg.toFixed(1)} px` : '';
-            const row = document.createElement('div');
-            row.className = 'class-row' + (isActive ? '' : ' is-unavailable');
-            const top = document.createElement('div');
-            top.className = 'class-top';
-
-            const nameWrap = document.createElement('span');
-            nameWrap.className = 'class-name-wrap';
-            const name = document.createElement('span');
-            name.textContent = lbl;
-            nameWrap.appendChild(name);
-
-            const badge = document.createElement('span');
-            badge.className = 'badge micro ' + (isActive ? (tone === 'ok' ? 'ok' : (tone === 'warn' ? 'warn' : 'info')) : 'muted');
-            badge.textContent = isActive ? 'AKTIF' : 'BELUM TERSEDIA';
-            nameWrap.appendChild(badge);
-
-            const val = document.createElement('b');
-            if (isActive) {
-                val.textContent = `${count} (${pct}%)${widthInfo}`;
-            } else {
-                val.textContent = 'Belum tersedia';
-                val.className = 'class-unavail-note';
+        const meanLum = total ? (lumSum / total) : 0;
+        let threshold = 15.0;
+        if (posCount >= 100) {
+            const meanPos = posSum / posCount;
+            let varSum = 0;
+            for (let i = 0; i < total; i++) {
+                const o = i * 4;
+                const e = exg[i];
+                if (e > 0 && rgba[o + 1] > rgba[o] && rgba[o + 1] > rgba[o + 2]) {
+                    const d = e - meanPos;
+                    varSum += d * d;
+                }
             }
+            const stdPos = Math.sqrt(varSum / posCount);
+            threshold = Math.max(12.0, Math.min(45.0, meanPos - 0.5 * stdPos));
+        }
 
-            top.appendChild(nameWrap);
-            top.appendChild(val);
-            const bar = document.createElement('div');
-            bar.className = 'bar';
-            const fill = document.createElement('span');
-            fill.className = isActive ? (tone === 'ok' ? '' : tone) : 'muted';
-            fill.style.width = pct + '%';
-            bar.appendChild(fill);
-            row.appendChild(top);
-            row.appendChild(bar);
-            list.appendChild(row);
-        });
-
-        const badgeTone = !hasModel ? 'muted' : (modelSt.is_test_model ? 'warn' : 'ok');
-        const badgeText = hasModel
-            ? (modelSt.is_test_model ? `MODEL PENGUJIAN · ${modelSt.model_version}` : `AKTIF · ${modelSt.model_version}`)
-            : statusLabel;
-        setBadge($('#cnnBadge'), badgeText, badgeTone);
-        $('#cnnHint').textContent = hasModel
-            ? `Model ${modelSt.model_version} (${modelSt.architecture || 'CNN'}) aktif${modelSt.is_test_model ? ' [MODEL PENGUJIAN]' : ''}.`
-            : (total
-                ? `${total} citra valid tercatat · status model: ${statusLabel}.`
-                : `Belum ada citra valid · status model: ${statusLabel}.`);
-        if ($('#cnnModelMsg')) {
-            if (hasModel) {
-                const tag = modelSt.is_test_model ? ' [MODEL PENGUJIAN]' : '';
-                $('#cnnModelMsg').textContent = `Aktif: ${modelSt.binary_file || 'model_selada_v2.h5'} (${modelSt.model_version} · ${modelSt.architecture || 'CNN'})${tag}.`;
-            } else if (modelSt.last_error) {
-                $('#cnnModelMsg').textContent = `Validasi model ditolak: ${modelSt.last_error}`;
-            } else {
-                $('#cnnModelMsg').textContent = `Status model: ${statusLabel}.`;
+        const rawMask = new Uint8Array(total);
+        for (let i = 0; i < total; i++) {
+            const o = i * 4;
+            if (exg[i] >= threshold && rgba[o + 1] > rgba[o] && rgba[o + 1] > rgba[o + 2]) {
+                rawMask[i] = 1;
             }
+        }
+
+        // Opening 3x3 (hapus noise bintik) + Closing 3x3 (sambungkan celah tulang daun)
+        const opened = morphPass(morphPass(rawMask, w, h, true), w, h, false);
+        const mask = morphPass(morphPass(opened, w, h, false), w, h, true);
+
+        let leafAreaPx = 0;
+        let leafExgSum = 0;
+        let xMin = w, xMax = -1, yMin = h, yMax = -1;
+        for (let y = 0; y < h; y++) {
+            const row = y * w;
+            for (let x = 0; x < w; x++) {
+                const idx = row + x;
+                if (mask[idx]) {
+                    leafAreaPx++;
+                    leafExgSum += exg[idx];
+                    if (x < xMin) xMin = x;
+                    if (x > xMax) xMax = x;
+                    if (y < yMin) yMin = y;
+                    if (y > yMax) yMax = y;
+                }
+            }
+        }
+
+        const greenIndexPct = total ? (leafAreaPx / total) * 100 : 0;
+        const meanLeafExg = leafAreaPx ? (leafExgSum / leafAreaPx) : 0;
+        const scaleX = origW && w ? (origW / w) : 1;
+        const workWidthPx = xMax >= xMin ? (xMax - xMin + 1) : 0;
+        const leafWidthPx = workWidthPx > 0 ? Math.round(workWidthPx * scaleX) : 0;
+
+        let rejectReason = '';
+        if (meanLum < DET_MIN_LUM) {
+            rejectReason = `Citra terlalu gelap (luminansi ${meanLum.toFixed(1)} < ${DET_MIN_LUM}).`;
+        } else if (greenIndexPct < DET_MIN_GREEN_PCT || leafAreaPx < DET_MIN_AREA_PX || workWidthPx < DET_MIN_WIDTH_PX) {
+            rejectReason = `Indeks hijau daun ${greenIndexPct.toFixed(1)}% di bawah ambang vegetasi nyata (${DET_MIN_GREEN_PCT}%); objek tidak terdeteksi sebagai daun selada keriting.`;
+        }
+
+        return {
+            workW: w,
+            workH: h,
+            origW: origW || w,
+            origH: origH || h,
+            mask,
+            meanLum,
+            threshold,
+            leafAreaPx,
+            greenIndexPct,
+            meanLeafExg,
+            workWidthPx,
+            leafWidthPx,
+            bbox: xMax >= xMin ? [xMin, yMin, xMax, yMax] : [0, 0, 0, 0],
+            isLettuce: !rejectReason,
+            rejectReason
+        };
+    }
+
+    function renderSegmentationCanvas(canvas, sourceEl, seg, pxPerCm) {
+        if (!canvas || !seg || typeof canvas.getContext !== 'function') return;
+        const w = seg.workW;
+        const h = seg.workH;
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        ctx.clearRect(0, 0, w, h);
+        if (sourceEl) ctx.drawImage(sourceEl, 0, 0, w, h);
+
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const d = imgData.data;
+        const m = seg.mask;
+
+        for (let y = 0; y < h; y++) {
+            const row = y * w;
+            for (let x = 0; x < w; x++) {
+                const idx = row + x;
+                if (!m[idx]) continue;
+                const isEdge = x === 0 || y === 0 || x === w - 1 || y === h - 1 ||
+                    !m[idx - 1] || !m[idx + 1] || !m[idx - w] || !m[idx + w];
+                const o = idx * 4;
+                if (isEdge) {
+                    d[o] = 20;
+                    d[o + 1] = 83;
+                    d[o + 2] = 49;
+                    d[o + 3] = 255;
+                } else {
+                    d[o] = Math.round(d[o] * 0.62 + 31 * 0.38);
+                    d[o + 1] = Math.round(d[o + 1] * 0.62 + 130 * 0.38);
+                    d[o + 2] = Math.round(d[o + 2] * 0.62 + 74 * 0.38);
+                }
+            }
+        }
+        ctx.putImageData(imgData, 0, 0);
+
+        if (seg.isLettuce && seg.bbox[2] > seg.bbox[0]) {
+            const [x0, y0, x1, y1] = seg.bbox;
+            const bw = x1 - x0 + 1;
+            const bh = y1 - y0 + 1;
+            ctx.strokeStyle = '#1d5fa7';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x0 + 0.5, y0 + 0.5, bw, bh);
+
+            const cmTxt = (seg.leafWidthPx / pxPerCm).toFixed(1);
+            const label = `Lebar: ${seg.leafWidthPx} px (${cmTxt} cm)`;
+            ctx.font = '600 11px monospace';
+            const tw = ctx.measureText(label).width;
+            const bx = Math.max(2, Math.min(w - tw - 12, x0));
+            const by = y0 >= 22 ? y0 - 20 : Math.min(h - 20, y0 + 4);
+            ctx.fillStyle = '#18221b';
+            ctx.fillRect(bx, by, tw + 10, 18);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(label, bx + 5, by + 13);
         }
     }
 
-    function renderDatasetStats() {
-        const ds = GS.datasetClassStats();
-        const split = GS.buildTrainValTestSplit();
-        setBadge($('#dsTotalBadge'), `${ds.total} Gambar Dataset`, ds.total > 0 ? 'info' : 'muted');
-        renderStatBar($('#dsStatBar'), [
-            ['Total Dataset', String(ds.total)],
-            ['Split Training (70%)', String(split.counts.train)],
-            ['Split Validation (15%)', String(split.counts.validation)],
-            ['Split Testing (15%)', String(split.counts.test)]
-        ]);
+    function loadTFScriptForDetector() {
+        if (window.tf) return Promise.resolve(window.tf);
+        if (!det.tfPromise) {
+            det.tfPromise = new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                let settled = false;
+                const fail = msg => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(tid);
+                    det.tfPromise = null;
+                    reject(new Error(msg));
+                };
+                const tid = setTimeout(() => fail('Waktu muat TensorFlow.js habis.'), 15000);
+                s.src = DET_TF_URL;
+                s.async = true;
+                s.crossOrigin = 'anonymous';
+                s.onload = () => {
+                    if (settled) return;
+                    if (window.tf) {
+                        settled = true;
+                        clearTimeout(tid);
+                        resolve(window.tf);
+                    } else {
+                        fail('TensorFlow.js gagal diinisialisasi.');
+                    }
+                };
+                s.onerror = () => fail('Gagal memuat TensorFlow.js. Periksa koneksi internet.');
+                document.head.appendChild(s);
+            });
+        }
+        return det.tfPromise;
+    }
 
-        const list = $('#dsClassList');
+    async function ensureDetectorModel() {
+        if (det.model) return det.model;
+        if (!det.modelPromise) {
+            det.modelPromise = (async () => {
+                try {
+                    const clsResp = await fetch(DET_CLASSES_URL, { cache: 'no-store' });
+                    if (clsResp && clsResp.ok) {
+                        const clsJson = await clsResp.json();
+                        if (Array.isArray(clsJson) && clsJson.length === 3) {
+                            det.classNames = clsJson.map(s => String(s));
+                        }
+                    }
+                } catch (_) {}
+
+                const tf = await loadTFScriptForDetector();
+                await tf.ready();
+
+                // Deteksi WebGL software (SwiftShader/llvmpipe) atau shader bermasalah; beralih bersih ke CPU sebelum memuat model.
+                if (tf.getBackend && tf.getBackend() === 'webgl') {
+                    let useCpu = false;
+                    try {
+                        const probeCanvas = document.createElement('canvas');
+                        const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+                        const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+                        const renderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+                        if (!gl || /swiftshader|llvmpipe|software|mesa offscreen/i.test(renderer)) {
+                            useCpu = true;
+                        }
+                    } catch (_) {
+                        useCpu = true;
+                    }
+                    if (!useCpu) {
+                        try {
+                            tf.tidy(() => {
+                                const x = tf.zeros([1, 8, 8, 3]);
+                                const k = tf.zeros([3, 3, 3, 1]);
+                                x.depthwiseConv2d(k, 1, 'same').dataSync();
+                            });
+                        } catch (_) {
+                            useCpu = true;
+                        }
+                    }
+                    if (useCpu) {
+                        await tf.setBackend('cpu');
+                        await tf.ready();
+                    }
+                }
+
+                const loaded = await tf.loadLayersModel(DET_MODEL_URL);
+                det.model = loaded;
+                det.backend = tf.getBackend ? tf.getBackend() : 'tfjs';
+                return loaded;
+            })().catch(err => {
+                det.modelPromise = null;
+                throw err;
+            });
+        }
+        return det.modelPromise;
+    }
+
+    async function runMobileNetInference(sourceEl) {
+        const tf = await loadTFScriptForDetector();
+        const c224 = document.createElement('canvas');
+        c224.width = 224;
+        c224.height = 224;
+        const ctx = c224.getContext('2d');
+        ctx.drawImage(sourceEl, 0, 0, 224, 224);
+
+        const execOnce = async () => {
+            const model = await ensureDetectorModel();
+            let input = null;
+            let pred = null;
+            try {
+                input = tf.tidy(() => tf.browser.fromPixels(c224).toFloat().div(127.5).sub(1.0).expandDims(0));
+                pred = model.predict(input);
+                const raw = Array.from(await pred.data());
+                if (raw.length !== det.classNames.length || raw.some(v => !Number.isFinite(v))) {
+                    throw new Error('Output probabilitas MobileNetV2 tidak valid.');
+                }
+                const sum = raw.reduce((a, b) => a + Math.max(0, b), 0) || 1;
+                const probs = {};
+                det.classNames.forEach((cls, idx) => {
+                    probs[cls] = Math.max(0, raw[idx]) / sum;
+                });
+                return probs;
+            } finally {
+                if (input && typeof input.dispose === 'function') input.dispose();
+                if (pred && typeof pred.dispose === 'function') pred.dispose();
+            }
+        };
+
+        try {
+            return await execOnce();
+        } catch (err) {
+            if (tf.getBackend && tf.getBackend() !== 'cpu') {
+                if (det.model && typeof det.model.dispose === 'function') det.model.dispose();
+                det.model = null;
+                det.modelPromise = null;
+                await tf.setBackend('cpu');
+                await tf.ready();
+                return await execOnce();
+            }
+            throw err;
+        }
+    }
+
+    function renderDetectorMetricsAndBars() {
+        const pxPerCm = getDetPxPerCm();
+        if ($('#detCalibNote')) {
+            $('#detCalibNote').textContent = `Konversi transparan: lebar (cm) = lebar (px) / ${pxPerCm} px/cm. Sesuaikan dengan jarak lensa kamera.`;
+        }
+
+        const seg = det.lastSeg;
+        const probs = det.lastProbs;
+        const modelTag = det.model ? `MobileNetV2 (${det.backend || 'tfjs'})` : 'MobileNetV2 v2.0.0';
+
+        if (!seg) {
+            renderStatBar($('#detMetricStrip'), [
+                ['Fase Prediksi', '--'],
+                ['Indeks Hijau Daun', '--'],
+                ['Estimasi Lebar Daun', '--'],
+                ['Kalibrasi & Model', `${pxPerCm} px/cm · ${modelTag}`]
+            ]);
+            renderDetectorProbBars(null, null);
+            return;
+        }
+
+        const greenTxt = `${seg.greenIndexPct.toFixed(1)}%`;
+        const widthTxt = seg.isLettuce
+            ? `${seg.leafWidthPx} px (${(seg.leafWidthPx / pxPerCm).toFixed(1)} cm)`
+            : '0 px (tidak terdeteksi)';
+
+        let phaseTxt = 'Bukan Daun Selada';
+        let topCls = null;
+        if (seg.isLettuce && probs) {
+            let bestK = det.classNames[0];
+            let bestV = -1;
+            det.classNames.forEach(k => {
+                if ((probs[k] || 0) > bestV) {
+                    bestV = probs[k] || 0;
+                    bestK = k;
+                }
+            });
+            topCls = bestK;
+            const cObj = CLASSES[bestK];
+            phaseTxt = `${cObj ? cObj.label : bestK} (${(bestV * 100).toFixed(1)}%)`;
+        } else if (seg.isLettuce) {
+            phaseTxt = 'Menunggu inferensi…';
+        }
+
+        renderStatBar($('#detMetricStrip'), [
+            ['Fase Prediksi', phaseTxt],
+            ['Indeks Hijau Daun', greenTxt],
+            ['Estimasi Lebar Daun', widthTxt],
+            ['Kalibrasi & Model', `${pxPerCm} px/cm · ${modelTag}`]
+        ]);
+        renderDetectorProbBars(seg, probs, topCls);
+
+        if ($('#detSegCanvas') && det.lastSource && !$('#detSegCanvas').hidden) {
+            renderSegmentationCanvas($('#detSegCanvas'), det.lastSource, seg, pxPerCm);
+        }
+    }
+
+    function renderDetectorProbBars(seg, probs, topCls) {
+        const list = $('#detProbList');
         if (!list) return;
         list.textContent = '';
-        ['siap_panen', 'mendekati_panen', 'masa_pertumbuhan', 'bukan_selada'].forEach(k => {
-            const c = ds.byClass[k];
-            const isInactiveInModel = k === 'bukan_selada';
-            const widthInfo = c.avgWidth !== null ? ` · rata-rata lebar ${c.avgWidth.toFixed(1)} px` : '';
+
+        const ordered = [
+            ['masa_pertumbuhan', 'Masa Pertumbuhan', 'info'],
+            ['mendekati_panen', 'Mendekati Panen', 'warn'],
+            ['siap_panen', 'Siap Panen', 'ok']
+        ];
+
+        ordered.forEach(([key, label, tone]) => {
+            const hasProb = Boolean(seg && seg.isLettuce && probs && Number.isFinite(probs[key]));
+            const pct = hasProb ? (probs[key] * 100) : 0;
+            const isTop = Boolean(hasProb && topCls === key);
+
             const row = document.createElement('div');
             row.className = 'class-row';
+
             const top = document.createElement('div');
             top.className = 'class-top';
 
             const nameWrap = document.createElement('span');
             nameWrap.className = 'class-name-wrap';
-            const name = document.createElement('span');
-            name.textContent = c.label;
-            nameWrap.appendChild(name);
+            const nameEl = document.createElement('span');
+            nameEl.textContent = label;
+            nameWrap.appendChild(nameEl);
 
-            if (isInactiveInModel) {
-                const noteBadge = document.createElement('span');
-                noteBadge.className = 'badge micro muted';
-                noteBadge.textContent = 'Inference: BELUM TERSEDIA';
-                nameWrap.appendChild(noteBadge);
+            if (isTop) {
+                const b = document.createElement('span');
+                b.className = 'badge micro ' + tone;
+                b.textContent = 'TERDETEKSI';
+                nameWrap.appendChild(b);
             }
 
             const val = document.createElement('b');
-            val.textContent = `${c.count} (${c.pct}%)${widthInfo}`;
+            val.textContent = hasProb ? `${pct.toFixed(1)}%` : '--';
+
             top.appendChild(nameWrap);
             top.appendChild(val);
+
             const bar = document.createElement('div');
             bar.className = 'bar';
             const fill = document.createElement('span');
-            fill.className = c.tone === 'ok' ? '' : c.tone;
-            fill.style.width = c.pct + '%';
+            fill.className = tone === 'ok' ? '' : tone;
+            fill.style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
             bar.appendChild(fill);
+
             row.appendChild(top);
             row.appendChild(bar);
             list.appendChild(row);
         });
+
+        // Baris ke-4: status gerbang validasi non-selada (ExG) secara jujur
+        const nonRow = document.createElement('div');
+        nonRow.className = 'class-row' + (seg && !seg.isLettuce ? '' : ' is-unavailable');
+        const nonTop = document.createElement('div');
+        nonTop.className = 'class-top';
+        const nonWrap = document.createElement('span');
+        nonWrap.className = 'class-name-wrap';
+        const nonName = document.createElement('span');
+        nonName.textContent = 'Bukan Daun Selada';
+        nonWrap.appendChild(nonName);
+
+        const nonBadge = document.createElement('span');
+        if (seg && !seg.isLettuce) {
+            nonBadge.className = 'badge micro err';
+            nonBadge.textContent = 'TERDETEKSI (ExG)';
+        } else {
+            nonBadge.className = 'badge micro muted';
+            nonBadge.textContent = 'VALIDASI ExG';
+        }
+        nonWrap.appendChild(nonBadge);
+
+        const nonVal = document.createElement('b');
+        if (seg && !seg.isLettuce) {
+            nonVal.textContent = 'Ditolak (bukan selada)';
+        } else if (seg && seg.isLettuce) {
+            nonVal.textContent = 'Lolos validasi daun';
+            nonVal.className = 'class-unavail-note';
+        } else {
+            nonVal.textContent = 'Gerbang pra-klasifikasi';
+            nonVal.className = 'class-unavail-note';
+        }
+        nonTop.appendChild(nonWrap);
+        nonTop.appendChild(nonVal);
+
+        const nonBar = document.createElement('div');
+        nonBar.className = 'bar';
+        const nonFill = document.createElement('span');
+        nonFill.className = seg && !seg.isLettuce ? 'err' : 'muted';
+        nonFill.style.width = seg && !seg.isLettuce ? '100%' : '0%';
+        nonBar.appendChild(nonFill);
+
+        nonRow.appendChild(nonTop);
+        nonRow.appendChild(nonBar);
+        list.appendChild(nonRow);
     }
 
-    function revalidateQueue() {
-        const seen = new Set();
-        dsQueue.forEach(item => {
-            item.validation = GS.validateCandidateFile(item, seen);
-        });
+    function resetDetector() {
+        det.reqToken++;
+        if (det.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            try { URL.revokeObjectURL(det.objectUrl); } catch (_) {}
+        }
+        det.objectUrl = '';
+        det.lastSource = null;
+        det.lastSeg = null;
+        det.lastProbs = null;
+        det.lastSourceName = '';
+
+        if ($('#detFileInput')) $('#detFileInput').value = '';
+        if ($('#detOrigImg')) {
+            $('#detOrigImg').removeAttribute('src');
+            $('#detOrigImg').hidden = true;
+        }
+        if ($('#detOrigEmpty')) $('#detOrigEmpty').hidden = false;
+        if ($('#detSegCanvas')) {
+            const ctx = typeof $('#detSegCanvas').getContext === 'function' ? $('#detSegCanvas').getContext('2d') : null;
+            if (ctx) ctx.clearRect(0, 0, $('#detSegCanvas').width, $('#detSegCanvas').height);
+            $('#detSegCanvas').hidden = true;
+        }
+        if ($('#detSegEmpty')) $('#detSegEmpty').hidden = false;
+        if ($('#detReset')) $('#detReset').disabled = true;
+        setBadge($('#detStatusBadge'), 'Siap', 'muted');
+        if ($('#detMsg')) $('#detMsg').textContent = 'Unggah foto selada keriting untuk memulai segmentasi daun dan klasifikasi MobileNetV2.';
+        if ($('#detSummary')) $('#detSummary').textContent = 'Model MobileNetV2 (3 kelas fase pertumbuhan) dimuat otomatis saat analisis pertama dijalankan.';
+        renderDetectorMetricsAndBars();
     }
 
-    function renderPreviewQueue() {
-        revalidateQueue();
-        const listEl = $('#dsPreviewList');
-        const barEl = $('#dsQueueBar');
-        const cntEl = $('#dsQueueCount');
-        const btnUp = $('#dsBtnUpload');
-        if (!listEl || !barEl) return;
+    async function analyzeLettuceSource(sourceEl, origUrl, sourceName, origW, origH) {
+        const token = ++det.reqToken;
+        det.lastSource = sourceEl;
+        det.lastSeg = null;
+        det.lastProbs = null;
+        det.lastSourceName = sourceName || 'Citra selada';
 
-        listEl.textContent = '';
-        if (!dsQueue.length) {
-            barEl.hidden = true;
+        if ($('#detOrigImg')) {
+            if (origUrl) $('#detOrigImg').src = origUrl;
+            $('#detOrigImg').hidden = false;
+        }
+        if ($('#detOrigEmpty')) $('#detOrigEmpty').hidden = true;
+        if ($('#detReset')) $('#detReset').disabled = false;
+
+        setBadge($('#detStatusBadge'), 'Menganalisis…', 'warn');
+        if ($('#detMsg')) $('#detMsg').textContent = `Menjalankan segmentasi ExG pada ${det.lastSourceName}…`;
+
+        // Buat kanvas kerja maks 320px untuk segmentasi cepat & konsisten
+        const maxSide = 320;
+        const scale = Math.min(1, maxSide / Math.max(origW || 320, origH || 240));
+        const workW = Math.max(32, Math.round((origW || 320) * scale));
+        const workH = Math.max(32, Math.round((origH || 240) * scale));
+        const workCanvas = document.createElement('canvas');
+        workCanvas.width = workW;
+        workCanvas.height = workH;
+        const wCtx = workCanvas.getContext('2d');
+        wCtx.drawImage(sourceEl, 0, 0, workW, workH);
+        const rgba = wCtx.getImageData(0, 0, workW, workH).data;
+
+        const seg = segmentLettuceLeaf(rgba, workW, workH, origW || workW, origH || workH);
+        if (token !== det.reqToken) return;
+        det.lastSeg = seg;
+
+        if ($('#detSegCanvas')) {
+            renderSegmentationCanvas($('#detSegCanvas'), sourceEl, seg, getDetPxPerCm());
+            $('#detSegCanvas').hidden = false;
+        }
+        if ($('#detSegEmpty')) $('#detSegEmpty').hidden = true;
+
+        // Gerbang validasi non-selada jujur: jangan paksakan softmax 3-kelas bila citra bukan daun selada
+        if (!seg.isLettuce) {
+            setBadge($('#detStatusBadge'), 'Bukan Daun Selada', 'err');
+            if ($('#detMsg')) $('#detMsg').textContent = seg.rejectReason;
+            if ($('#detSummary')) {
+                $('#detSummary').textContent = 'Inferensi fase 3-kelas MobileNetV2 tidak dijalankan karena gerbang segmentasi ExG tidak mendeteksi vegetasi daun selada yang valid.';
+            }
+            renderDetectorMetricsAndBars();
             return;
         }
-        barEl.hidden = false;
-        const validCount = dsQueue.filter(it => it.validation && it.validation.ok).length;
-        cntEl.textContent = `${dsQueue.length} file dipilih (${validCount} siap diunggah, ${dsQueue.length - validCount} ditolak)`;
-        // Never re-enable while a batch upload is in flight (GS.onChange can call
-        // this mid-batch, which would otherwise allow a second concurrent batch).
-        if (btnUp) btnUp.disabled = dsUploading || validCount === 0;
 
-        dsQueue.forEach((item, idx) => {
-            const card = document.createElement('div');
-            card.className = 'ds-prev-card';
+        renderDetectorMetricsAndBars();
+        if ($('#detMsg')) {
+            $('#detMsg').textContent = det.model
+                ? 'Menjalankan inferensi MobileNetV2 224×224…'
+                : 'Memuat bobot MobileNetV2 (models/tfjs/model.json) lalu menjalankan inferensi…';
+        }
 
-            const thumb = document.createElement('div');
-            thumb.className = 'ds-prev-thumb';
-            if (item.previewUrl && !item.corrupt) {
-                const im = document.createElement('img');
-                im.src = item.previewUrl;
-                im.alt = item.fileName;
-                thumb.appendChild(im);
-            } else {
-                thumb.textContent = 'Rusak';
-            }
+        try {
+            const probs = await runMobileNetInference(sourceEl);
+            if (token !== det.reqToken) return;
+            det.lastProbs = probs;
 
-            const info = document.createElement('div');
-            info.className = 'ds-prev-info';
-            const title = document.createElement('b');
-            title.textContent = item.fileName;
-            const meta = document.createElement('small');
-            const kb = (item.fileSize / 1024).toFixed(1) + ' KB';
-            const dim = item.width && item.height ? ` · ${item.width}×${item.height}px` : '';
-            const hashStr = item.validation && item.validation.fnv1a ? ` · ${item.validation.fnv1a}` : '';
-            meta.textContent = `${kb}${dim}${hashStr}`;
-
-            const stBadge = document.createElement('span');
-            if (item.validation && item.validation.ok) {
-                setBadge(stBadge, `Siap (${item.validation.format})`, 'ok');
-            } else {
-                setBadge(stBadge, item.validation ? item.validation.error : 'Tidak valid', 'err');
-            }
-
-            const act = document.createElement('div');
-            act.className = 'ds-prev-actions';
-            const sel = document.createElement('select');
-            sel.setAttribute('aria-label', 'Pilih label kelas untuk ' + item.fileName);
-            [
-                ['masa_pertumbuhan', 'Masa Pertumbuhan'],
-                ['mendekati_panen', 'Mendekati Panen'],
-                ['siap_panen', 'Siap Panen'],
-                ['bukan_selada', 'Bukan Selada']
-            ].forEach(opt => {
-                const o = document.createElement('option');
-                o.value = opt[0];
-                o.textContent = opt[1];
-                if (item.label === opt[0]) o.selected = true;
-                sel.appendChild(o);
-            });
-            sel.addEventListener('change', e => {
-                item.label = e.target.value;
-                renderPreviewQueue();
-            });
-
-            const delBtn = document.createElement('button');
-            delBtn.type = 'button';
-            delBtn.className = 'btn sm danger';
-            delBtn.textContent = 'Batal';
-            delBtn.addEventListener('click', () => {
-                if (item.previewUrl && typeof URL.revokeObjectURL === 'function') {
-                    try { URL.revokeObjectURL(item.previewUrl); } catch {}
+            let bestK = det.classNames[0];
+            let bestV = -1;
+            det.classNames.forEach(k => {
+                if ((probs[k] || 0) > bestV) {
+                    bestV = probs[k] || 0;
+                    bestK = k;
                 }
-                dsQueue.splice(idx, 1);
-                renderPreviewQueue();
             });
-
-            act.appendChild(sel);
-            act.appendChild(delBtn);
-
-            info.appendChild(title);
-            info.appendChild(meta);
-            info.appendChild(stBadge);
-            info.appendChild(act);
-
-            card.appendChild(thumb);
-            card.appendChild(info);
-            listEl.appendChild(card);
-        });
+            const cObj = CLASSES[bestK] || { label: bestK, tone: 'info', desc: '' };
+            setBadge($('#detStatusBadge'), `${cObj.label} (${(bestV * 100).toFixed(1)}%)`, cObj.tone);
+            if ($('#detMsg')) {
+                $('#detMsg').textContent = `Selesai menganalisis ${det.lastSourceName} dengan MobileNetV2 224×224 (${det.backend || 'tfjs'}).`;
+            }
+            if ($('#detSummary')) {
+                const cmVal = (seg.leafWidthPx / getDetPxPerCm()).toFixed(1);
+                $('#detSummary').textContent = `${cObj.label}: ${cObj.desc}. Indeks hijau ${seg.greenIndexPct.toFixed(1)}% dengan estimasi lebar kanopi ${seg.leafWidthPx} px (${cmVal} cm).`;
+            }
+            renderDetectorMetricsAndBars();
+        } catch (err) {
+            if (token !== det.reqToken) return;
+            setBadge($('#detStatusBadge'), 'Inferensi Gagal', 'err');
+            const errMsg = err && err.message ? err.message : 'kesalahan tidak diketahui';
+            if ($('#detMsg')) $('#detMsg').textContent = `Segmentasi daun selesai, namun inferensi MobileNetV2 gagal: ${errMsg}`;
+            if ($('#detSummary')) $('#detSummary').textContent = 'Pastikan koneksi ke TensorFlow.js dan berkas models/tfjs/model.json tersedia lalu unggah ulang atau tekan Reset.';
+            renderDetectorMetricsAndBars();
+        }
     }
 
-    function readImageDimensions(blobUrl) {
-        return new Promise(resolve => {
-            if (typeof Image === 'undefined' || !blobUrl) {
-                resolve({ width: 200, height: 200, corrupt: false });
+    async function handleDetectorFile(file) {
+        if (!file) return;
+        const maxBytes = 4500000;
+        if (file.size > maxBytes) {
+            setBadge($('#detStatusBadge'), 'File terlalu besar', 'err');
+            if ($('#detMsg')) $('#detMsg').textContent = 'Ukuran gambar melebihi batas maksimal 4,5 MB.';
+            toast('Ukuran gambar maksimal 4,5 MB');
+            return;
+        }
+        let bytes = new Uint8Array(0);
+        try {
+            if (typeof file.arrayBuffer === 'function') {
+                bytes = new Uint8Array(await file.arrayBuffer());
+            } else if (file.bytes instanceof Uint8Array) {
+                bytes = file.bytes;
+            }
+        } catch (_) {
+            bytes = new Uint8Array(0);
+        }
+
+        const fmtCheck = GS.detectImageFormat(bytes);
+        if (!fmtCheck.ok) {
+            setBadge($('#detStatusBadge'), 'Format ditolak', 'err');
+            if ($('#detMsg')) $('#detMsg').textContent = fmtCheck.error || 'Format gambar harus JPG, PNG, atau WEBP valid.';
+            toast('Format gambar tidak valid');
+            return;
+        }
+
+        if (det.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            try { URL.revokeObjectURL(det.objectUrl); } catch (_) {}
+        }
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: fmtCheck.contentType }));
+        det.objectUrl = blobUrl;
+
+        const img = new Image();
+        img.onload = () => {
+            const nw = img.naturalWidth || img.width || 320;
+            const nh = img.naturalHeight || img.height || 240;
+            if (nw < 64 || nh < 64) {
+                setBadge($('#detStatusBadge'), 'Resolusi terlalu kecil', 'err');
+                if ($('#detMsg')) $('#detMsg').textContent = `Resolusi gambar (${nw}×${nh} px) di bawah minimum 64×64 px.`;
                 return;
             }
-            const img = new Image();
-            img.onload = () => resolve({ width: img.naturalWidth || img.width || 200, height: img.naturalHeight || img.height || 200, corrupt: false });
-            img.onerror = () => resolve({ width: 0, height: 0, corrupt: true });
-            img.src = blobUrl;
-        });
+            analyzeLettuceSource(img, blobUrl, file.name || 'foto-selada', nw, nh);
+        };
+        img.onerror = () => {
+            setBadge($('#detStatusBadge'), 'Gambar rusak', 'err');
+            if ($('#detMsg')) $('#detMsg').textContent = 'File gambar rusak atau gagal didekode oleh browser.';
+        };
+        img.src = blobUrl;
     }
 
-    async function handleFilesSelected(fileList) {
-        const files = Array.from(fileList || []);
-        if (!files.length) return;
-        const defaultLabel = $('#dsLabelSelect') ? $('#dsLabelSelect').value : 'masa_pertumbuhan';
-        const hstVal = $('#dsHstInput') && $('#dsHstInput').value ? Number($('#dsHstInput').value) : null;
-        const notesVal = $('#dsNotesInput') ? $('#dsNotesInput').value : '';
-
-        for (const f of files) {
-            let bytes = new Uint8Array(0);
-            try {
-                if (typeof f.arrayBuffer === 'function') {
-                    const ab = await f.arrayBuffer();
-                    bytes = new Uint8Array(ab);
-                } else if (f.bytes instanceof Uint8Array) {
-                    bytes = f.bytes;
-                }
-            } catch {
-                bytes = new Uint8Array(0);
-            }
-            const fmtCheck = GS.detectImageFormat(bytes);
-            let previewUrl = '';
-            let dim = { width: Number(f.width) || 200, height: Number(f.height) || 200, corrupt: Boolean(f.corrupt) };
-            if (fmtCheck.ok && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined') {
-                try {
-                    previewUrl = URL.createObjectURL(new Blob([bytes], { type: fmtCheck.contentType }));
-                    if (!f.width && !f.height && typeof window !== 'undefined' && window.Image) {
-                        dim = await readImageDimensions(previewUrl);
-                    }
-                } catch {
-                    previewUrl = '';
-                }
-            } else if (!fmtCheck.ok && bytes.length >= 12) {
-                dim.corrupt = Boolean(f.corrupt);
-            }
-            dsQueue.push({
-                fileName: f.name || f.fileName || 'gambar.jpg',
-                fileSize: bytes.length,
-                bytes,
-                width: dim.width,
-                height: dim.height,
-                corrupt: dim.corrupt,
-                label: f.label || defaultLabel,
-                hst: f.hst !== undefined ? f.hst : hstVal,
-                notes: f.notes !== undefined ? f.notes : notesVal,
-                previewUrl
-            });
-        }
-        renderPreviewQueue();
-    }
-
-    async function runDatasetUpload() {
-        revalidateQueue();
-        const validItems = dsQueue.filter(it => it.validation && it.validation.ok);
-        if (!validItems.length) {
-            $('#dsUploadMsg').textContent = 'Tidak ada file valid untuk diunggah. Periksa status validasi pada antrean.';
+    function analyzeCameraSnapshot() {
+        const img = $('#camImg');
+        if (!img || img.hidden || !img.getAttribute('src')) {
+            toast('Ambil snapshot atau hubungkan kamera terlebih dahulu');
             return;
         }
-        const token = $('#dsTokenInput') ? $('#dsTokenInput').value.trim() : '';
-        if (token && typeof sessionStorage !== 'undefined') {
-            try { sessionStorage.setItem('selada_capture_token', token); } catch {}
+        const nw = img.naturalWidth || img.width || 0;
+        const nh = img.naturalHeight || img.height || 0;
+        if (nw < 64 || nh < 64) {
+            toast('Frame kamera belum siap dianalisis');
+            return;
         }
-
-        const progWrap = $('#dsProgressWrap');
-        const progBar = $('#dsProgressBar');
-        const progTxt = $('#dsProgressText');
-        const btnUp = $('#dsBtnUpload');
-        if (progWrap) progWrap.hidden = false;
-        dsUploading = true;
-        if (btnUp) btnUp.disabled = true;
-
-        let batchRes;
         try {
-            batchRes = await GS.uploadDatasetBatch(validItems, {
-                token,
-                onProgress(p) {
-                    if (progBar) {
-                        progBar.style.width = p.percent + '%';
-                        if (progBar.parentElement) progBar.parentElement.setAttribute('aria-valuenow', String(p.percent));
-                    }
-                    if (progTxt) progTxt.textContent = `Mengunggah (${p.completed}/${p.total}): ${p.fileName} (${p.percent}%)`;
-                }
-            });
-        } finally {
-            dsUploading = false;
-            if (progWrap) progWrap.hidden = true;
-        }
-
-        // Hapus item yang berhasil diunggah dari antrean
-        const uploadedHashes = new Set(
-            batchRes.results.filter(r => r.ok && r.record).map(r => r.record.fnv1a)
-        );
-        dsQueue = dsQueue.filter(it => {
-            if (it.validation && uploadedHashes.has(it.validation.fnv1a)) {
-                if (it.previewUrl && typeof URL.revokeObjectURL === 'function') {
-                    try { URL.revokeObjectURL(it.previewUrl); } catch {}
-                }
-                return false;
+            const probe = document.createElement('canvas');
+            probe.width = nw;
+            probe.height = nh;
+            const pCtx = probe.getContext('2d');
+            pCtx.drawImage(img, 0, 0, nw, nh);
+            // Uji akses piksel untuk mendeteksi CORS tainted canvas secara jujur
+            pCtx.getImageData(0, 0, 1, 1);
+            const dataUrl = probe.toDataURL('image/png');
+            analyzeLettuceSource(probe, dataUrl, 'Snapshot ESP32-CAM', nw, nh);
+        } catch (_) {
+            setBadge($('#detStatusBadge'), 'Diblokir CORS', 'warn');
+            if ($('#detMsg')) {
+                $('#detMsg').textContent = 'Snapshot kamera ESP32-CAM tidak mengirim header CORS sehingga piksel tidak dapat dibaca browser. Simpan foto dari portal kamera lalu unggah ke area deteksi.';
             }
-            return true;
-        });
-
-        renderPreviewQueue();
-        renderDatasetStats();
-        renderGallery();
-
-        const summary = `Upload selesai: ${batchRes.successCount} berhasil, ${batchRes.failCount} gagal` +
-            (batchRes.dupCount ? ` (${batchRes.dupCount} duplikat ditolak)` : '') + '.';
-        if ($('#dsUploadMsg')) $('#dsUploadMsg').textContent = summary;
-        toast(summary);
+            toast('Snapshot diblokir CORS; unggah foto secara manual');
+        }
     }
 
-    function exportDatasetSplit() {
-        const split = GS.buildTrainValTestSplit();
-        if (!split.total) {
-            toast('Belum ada gambar di dataset CNN untuk diekspor');
-            return;
-        }
-        const blob = new Blob([JSON.stringify(split, null, 2)], { type: 'application/json;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'cnn_dataset_split_kelompok5.json';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        toast(`Manifest split diekspor (${split.counts.train} train / ${split.counts.validation} val / ${split.counts.test} test)`);
-    }
-
-    function renderGallery() {
-        const g = $('#gallery');
-        g.textContent = '';
-        const filter = $('#galFilter') ? $('#galFilter').value : 'all';
-        const source = $('#galSource') ? $('#galSource').value : 'all';
-        const search = $('#galSearch') ? $('#galSearch').value : '';
-        const q = GS.queryGallery({ label: filter, source, search, page: galPage, per: 8 });
-        galPage = q.page;
-
-        if ($('#galPageInfo')) $('#galPageInfo').textContent = `Halaman ${q.page} dari ${q.totalPages} (${q.total} gambar)`;
-        if ($('#galPrev')) $('#galPrev').disabled = q.page <= 1;
-        if ($('#galNext')) $('#galNext').disabled = q.page >= q.totalPages;
-
-        if (!q.rows.length) {
-            const p = document.createElement('p');
-            p.className = 'gallery-empty';
-            p.textContent = (GS.validRecords().length || GS.datasetRecords().length)
-                ? 'Tidak ada citra yang cocok dengan filter atau pencarian.'
-                : 'NO DATA · belum ada citra dataset maupun hasil capture.';
-            g.appendChild(p);
-            return;
-        }
-
-        q.rows.forEach(r => {
-            const url = r.overlay || r.image || r.mask;
-            const card = document.createElement('div');
-            card.className = 'shot';
-
-            const box = document.createElement(url ? 'a' : 'div');
-            box.className = 'shot-img';
-            if (url) {
-                box.href = r.image || url;
-                box.target = '_blank';
-                box.rel = 'noopener noreferrer';
-                const im = document.createElement('img');
-                im.loading = 'lazy';
-                im.decoding = 'async';
-                im.alt = 'Citra ' + fmtDayTime(r.t);
-                im.src = url;
-                box.appendChild(im);
-            } else {
-                box.textContent = 'Tanpa pratinjau';
-            }
-
-            const meta = document.createElement('div');
-            meta.className = 'shot-meta';
-            const w = document.createElement('b');
-            w.textContent = r.width !== null ? `Lebar Daun: ${r.width.toFixed(1)} px` : (r.label === 'bukan_selada' ? 'Bukan Selada (0 px)' : 'Lebar Daun: --');
-
-            const fInfo = document.createElement('span');
-            fInfo.textContent = r.fileName + (r.fnv1a ? ` · #${r.fnv1a}` : '');
-
-            const t = document.createElement('span');
-            t.textContent = (r.hst ? `HST ${r.hst} · ` : '') + fmtDayTime(r.t);
-
-            const badge = document.createElement('span');
-            const cKey = r.label || r.cls;
-            const c = cKey ? CLASSES[cKey] : null;
-            const confStr = r.conf !== null && r.conf !== undefined && Number.isFinite(r.conf) ? ` (${(r.conf * 100).toFixed(1)}%)` : '';
-            if (r.isDataset) {
-                setBadge(badge, c ? `Label: ${c.label}` : 'Belum dilabeli', c ? c.tone : 'muted');
-            } else {
-                setBadge(badge, c ? `${c.label}${confStr}` : 'CNN: ' + (r.cnnStatus || GS.CNN_SPEC.noModelLabel), c ? c.tone : 'muted');
-            }
-
-            meta.appendChild(w);
-            meta.appendChild(fInfo);
-            meta.appendChild(t);
-            meta.appendChild(badge);
-
-            if (r.cls && CLASSES[r.cls]) {
-                const inferEl = document.createElement('span');
-                inferEl.className = 'hint';
-                const vTxt = r.modelVersion ? ` · ${r.modelVersion}` : '';
-                const cAt = r.classifiedAt ? ` · ${fmtClock(r.classifiedAt)}` : '';
-                inferEl.textContent = `Prediksi CNN: ${CLASSES[r.cls].label}${confStr}${vTxt}${cAt}`;
-                meta.appendChild(inferEl);
-            }
-
-            if (r.notes) {
-                const nEl = document.createElement('span');
-                nEl.className = 'hint';
-                nEl.textContent = r.notes;
-                meta.appendChild(nEl);
-            }
-
-            // Kontrol ubah label & hapus dengan konfirmasi untuk item dataset CNN
-            if (r.isDataset) {
-                const actWrap = document.createElement('div');
-                actWrap.className = 'shot-actions';
-                const row = document.createElement('div');
-                row.className = 'shot-actions-row';
-
-                const sel = document.createElement('select');
-                sel.setAttribute('aria-label', 'Ubah label kelas CNN');
-                [
-                    ['masa_pertumbuhan', 'Masa Pertumbuhan'],
-                    ['mendekati_panen', 'Mendekati Panen'],
-                    ['siap_panen', 'Siap Panen'],
-                    ['bukan_selada', 'Bukan Selada']
-                ].forEach(opt => {
-                    const o = document.createElement('option');
-                    o.value = opt[0];
-                    o.textContent = opt[1];
-                    if (r.label === opt[0]) o.selected = true;
-                    sel.appendChild(o);
-                });
-
-                const confirmBox = document.createElement('div');
-                confirmBox.className = 'shot-confirm';
-                confirmBox.hidden = true;
-                const confText = document.createElement('span');
-                confText.textContent = 'Hapus permanen?';
-                const confBtns = document.createElement('div');
-                confBtns.className = 'controls';
-                const yesBtn = document.createElement('button');
-                yesBtn.type = 'button';
-                yesBtn.className = 'btn sm danger';
-                yesBtn.textContent = 'Ya, Hapus';
-                const noBtn = document.createElement('button');
-                noBtn.type = 'button';
-                noBtn.className = 'btn sm';
-                noBtn.textContent = 'Batal';
-                confBtns.appendChild(yesBtn);
-                confBtns.appendChild(noBtn);
-                confirmBox.appendChild(confText);
-                confirmBox.appendChild(confBtns);
-
-                sel.addEventListener('change', async e => {
-                    const nextLbl = e.target.value;
-                    const tok = $('#dsTokenInput') ? $('#dsTokenInput').value.trim() : '';
-                    const res = await GS.updateDatasetLabel(r.id, nextLbl, undefined, { token: tok });
-                    if (res.ok) {
-                        renderDatasetStats();
-                        renderGallery();
-                        toast(`Label diperbarui ke ${CLASSES[nextLbl].label}`);
-                    } else {
-                        e.target.value = r.label;
-                        toast(res.error || 'Gagal mengubah label');
-                    }
-                });
-
-                const delBtn = document.createElement('button');
-                delBtn.type = 'button';
-                delBtn.className = 'btn sm danger';
-                delBtn.textContent = 'Hapus';
-                delBtn.addEventListener('click', () => {
-                    confirmBox.hidden = false;
-                });
-                noBtn.addEventListener('click', () => {
-                    confirmBox.hidden = true;
-                });
-                yesBtn.addEventListener('click', async () => {
-                    const tok = $('#dsTokenInput') ? $('#dsTokenInput').value.trim() : '';
-                    const res = await GS.deleteDatasetRecord(r.id, { token: tok });
-                    if (res.ok) {
-                        renderDatasetStats();
-                        renderGallery();
-                        toast('Gambar dihapus dari dataset');
-                    } else {
-                        toast(res.error || 'Gagal menghapus gambar');
-                    }
-                });
-
-                row.appendChild(sel);
-                row.appendChild(delBtn);
-                actWrap.appendChild(row);
-                actWrap.appendChild(confirmBox);
-                meta.appendChild(actWrap);
-            }
-
-            card.appendChild(box);
-            card.appendChild(meta);
-            g.appendChild(card);
-        });
-    }
+    window.LettuceDetector = {
+        segmentLettuceLeaf,
+        reset: resetDetector,
+        getCalibrationPxPerCm: getDetPxPerCm
+    };
 
     function renderCamera() {
         updateCamPortalInfo($('#camIp') ? $('#camIp').value : (Cfg.get().camIp || ''));
         renderCamNodeMeta();
-        renderClasses();
-        renderDatasetStats();
-        renderPreviewQueue();
-        renderGallery();
+        renderDetectorMetricsAndBars();
     }
 
     function bindCamera() {
@@ -1578,6 +1710,7 @@
                 setCamError('');
                 Cfg.get().camIp = host;
                 Cfg.save();
+                updateCamPortalInfo(host);
                 camStop();
                 const snapToken = ++cam.reqToken;
                 setBadge($('#camBadge'), 'Mengambil snapshot…', 'warn');
@@ -1590,6 +1723,7 @@
                     img.onload = null;
                     img.onerror = null;
                     img.removeAttribute('src');
+                    if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
                     setBadge($('#camBadge'), 'Gagal', 'err');
                     const httpsNote = location.protocol === 'https:'
                         ? ' Halaman HTTPS memblokir kamera HTTP lokal; buka lewat HTTP LAN.'
@@ -1604,10 +1738,14 @@
                     setBadge($('#camBadge'), 'Snapshot', 'ok');
                     $('#camMsg').hidden = true;
                     img.hidden = false;
+                    if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = false;
                 };
                 img.onerror = snapFail;
                 img.src = `http://${host}/capture?t=${Date.now()}`;
             });
+        }
+        if ($('#camAnalyzeSnap')) {
+            $('#camAnalyzeSnap').addEventListener('click', analyzeCameraSnapshot);
         }
         if ($('#camFull')) {
             $('#camFull').addEventListener('click', () => {
@@ -1624,108 +1762,37 @@
             });
         }
 
-        // CNN Dataset Manager bindings
-        if ($('#dsTokenInput') && typeof sessionStorage !== 'undefined') {
-            try {
-                const savedTok = sessionStorage.getItem('selada_capture_token');
-                if (savedTok) $('#dsTokenInput').value = savedTok;
-            } catch {}
-        }
-        if ($('#dsFileInput')) {
-            $('#dsFileInput').addEventListener('change', async e => {
-                await handleFilesSelected(e.target.files);
-                e.target.value = '';
+        // Deteksi Kematangan Selada bindings
+        if ($('#detFileInput')) {
+            $('#detFileInput').addEventListener('change', async e => {
+                const f = e.target.files && e.target.files[0];
+                if (f) await handleDetectorFile(f);
             });
         }
-        if ($('#dsDropzone')) {
-            const dz = $('#dsDropzone');
+        if ($('#detDropzone')) {
+            const dz = $('#detDropzone');
             dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
             dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
             dz.addEventListener('drop', async e => {
                 e.preventDefault();
                 dz.classList.remove('dragover');
-                if (e.dataTransfer && e.dataTransfer.files) {
-                    await handleFilesSelected(e.dataTransfer.files);
-                }
+                const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                if (f) await handleDetectorFile(f);
             });
         }
-        if ($('#dsBtnClearQueue')) {
-            $('#dsBtnClearQueue').addEventListener('click', () => {
-                dsQueue.forEach(it => {
-                    if (it.previewUrl && typeof URL.revokeObjectURL === 'function') {
-                        try { URL.revokeObjectURL(it.previewUrl); } catch {}
-                    }
-                });
-                dsQueue = [];
-                renderPreviewQueue();
+        if ($('#detPxPerCm')) {
+            $('#detPxPerCm').addEventListener('input', () => {
+                renderDetectorMetricsAndBars();
             });
         }
-        if ($('#dsBtnUpload')) $('#dsBtnUpload').addEventListener('click', runDatasetUpload);
-        if ($('#dsBtnExportSplit')) $('#dsBtnExportSplit').addEventListener('click', exportDatasetSplit);
-
-        // Kelola & validasi paket model CNN
-        if ($('#btnCnnReloadModel')) {
-            $('#btnCnnReloadModel').addEventListener('click', async () => {
-                if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = 'Memuat ulang model CNN…';
-                const st = await GS.loadModelFromModelsDir(null, { forceReload: true });
-                renderClasses();
-                renderKPIs();
-                renderGallery();
-                if (st.available) {
-                    toast(`Model ${st.model_version} aktif`);
-                } else {
-                    toast('Model CNN belum tersedia');
-                }
+        if ($('#detReset')) {
+            $('#detReset').addEventListener('click', () => {
+                resetDetector();
+                toast('Hasil deteksi direset');
             });
         }
-        if ($('#btnCnnValidateModel')) {
-            $('#btnCnnValidateModel').addEventListener('click', async () => {
-                const inputEl = $('#cnnModelFilesInput');
-                const files = inputEl && inputEl.files ? Array.from(inputEl.files) : [];
-                if (!files.length) {
-                    if ($('#cnnModelMsg')) $('#cnnModelMsg').textContent = 'Pilih berkas model (.h5/.keras/.tflite, class_names.json, metadata.json, evaluation.json) terlebih dahulu.';
-                    toast('Pilih berkas model terlebih dahulu');
-                    return;
-                }
-                const bundle = {};
-                for (const f of files) {
-                    const fname = (f.name || '').trim();
-                    if (typeof f.arrayBuffer === 'function') {
-                        const ab = await f.arrayBuffer();
-                        bundle[fname] = new Uint8Array(ab);
-                    } else if (f.bytes instanceof Uint8Array) {
-                        bundle[fname] = f.bytes;
-                    }
-                }
-                const res = GS.registerOrImportModel(bundle);
-                renderClasses();
-                renderKPIs();
-                renderGallery();
-                if (res.ok) {
-                    const m = res.activeModel;
-                    const testNotice = m.is_test_model ? ' [MODEL PENGUJIAN]' : '';
-                    if ($('#cnnModelMsg')) {
-                        $('#cnnModelMsg').textContent = `Aktif: ${m.model_version} · ${m.architecture} · ${m.input_shape.join('×')} · ${m.preprocessing.normalization}${testNotice}.`;
-                    }
-                    toast(`Model ${m.model_version} diaktifkan`);
-                } else {
-                    const rollbackNote = res.rolledBackToPrevious && res.activeModel && res.activeModel.available
-                        ? ` Model aktif sebelumnya (${res.activeModel.model_version}) dipertahankan.`
-                        : '';
-                    if ($('#cnnModelMsg')) {
-                        $('#cnnModelMsg').textContent = `Validasi ditolak (${res.stage}): ${res.error}.${rollbackNote}`;
-                    }
-                    toast('Validasi model gagal');
-                }
-            });
-        }
-
-        const resetGalAndRender = () => { galPage = 1; renderGallery(); };
-        if ($('#galFilter')) $('#galFilter').addEventListener('change', resetGalAndRender);
-        if ($('#galSource')) $('#galSource').addEventListener('change', resetGalAndRender);
-        if ($('#galSearch')) $('#galSearch').addEventListener('input', resetGalAndRender);
-        if ($('#galPrev')) $('#galPrev').addEventListener('click', () => { galPage = Math.max(1, galPage - 1); renderGallery(); });
-        if ($('#galNext')) $('#galNext').addEventListener('click', () => { galPage += 1; renderGallery(); });
+        resetDetector();
+        if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
     }
 
     // Prediksi LSTM (satu-satunya tempat data prediksi tampil)

@@ -246,6 +246,7 @@
                     <div class="card-head">
                         <div>
                             <h2>Kamera ESP32-CAM</h2>
+                            <p class="hint">Siaran langsung, snapshot lokal, dan portal HTTP jaringan Wi-Fi</p>
                         </div>
                         <span class="badge muted" id="camBadge">Terputus</span>
                     </div>
@@ -284,6 +285,7 @@
                         </div>
                         <div class="controls">
                             <button type="button" class="btn sm" id="camSnap">Ambil Snapshot</button>
+                            <button type="button" class="btn sm" id="camAnalyzeSnap" disabled>Analisa Snapshot</button>
                             <button type="button" class="btn sm" id="camFull">Layar Penuh</button>
                         </div>
                     </div>
@@ -295,144 +297,58 @@
                     <p class="hint" id="camHint" hidden>Kamera memakai HTTP lokal; buka lewat HTTP LAN untuk siaran langsung.</p>
                 </article>
 
-                <article class="card">
+                <article class="card" id="detCard">
                     <div class="card-head">
                         <div>
-                            <h2>Klasifikasi CNN (4 Kelas)</h2>
+                            <h2>Deteksi Kematangan Selada</h2>
+                            <p class="hint">Segmentasi vegetasi daun ExG nyata &amp; inferensi MobileNetV2 224×224 di browser</p>
                         </div>
-                        <span class="badge muted" id="cnnBadge">BELUM ADA MODEL</span>
+                        <div class="controls">
+                            <span class="badge muted" id="detStatusBadge">Siap</span>
+                            <button type="button" class="btn sm" id="detReset" disabled>Reset</button>
+                        </div>
                     </div>
-                    <div class="stat-strip" id="cnnSupportMeta"></div>
-                    <div class="stat-strip" id="cnnModelMeta"></div>
-                    <div class="class-list" id="classList"></div>
-                    <p class="hint" id="cnnHint"></p>
 
-                    <div class="ds-upload-box spaced-top">
-                        <div class="card-head compact">
-                            <div>
-                                <h3 class="sub-heading">Model CNN</h3>
-                            </div>
-                            <div class="controls">
-                                <button type="button" class="btn sm" id="btnCnnReloadModel">Muat Ulang</button>
-                                <button type="button" class="btn sm" id="btnCnnValidateModel">Aktifkan Model</button>
-                            </div>
+                    <div class="dropzone" id="detDropzone">
+                        <input type="file" id="detFileInput" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" aria-label="Pilih atau seret foto selada keriting untuk deteksi kematangan">
+                        <div class="dropzone-body">
+                            <b>Pilih atau seret foto selada keriting</b>
+                            <small>JPG, PNG, WEBP · maks. 4,5 MB · analisis berjalan otomatis</small>
                         </div>
-                        <label class="form-field" for="cnnModelFilesInput">
-                            <span>Pilih berkas paket model (.h5, .keras, .tflite, dan JSON)</span>
-                            <input type="file" id="cnnModelFilesInput" accept=".json,.h5,.keras,.tflite,application/json,application/octet-stream" multiple>
-                        </label>
-                        <p class="hint" id="cnnModelMsg" aria-live="polite"></p>
                     </div>
+
+                    <div class="det-calib-row">
+                        <label class="form-field" for="detPxPerCm">
+                            <span>Kalibrasi lebar daun (px per cm)</span>
+                            <input type="number" id="detPxPerCm" min="1" max="200" step="0.5" value="10">
+                        </label>
+                        <p class="hint det-calib-note" id="detCalibNote">Konversi transparan: lebar (cm) = lebar (px) / 10 px/cm. Sesuaikan dengan jarak lensa kamera.</p>
+                    </div>
+
+                    <p class="hint det-msg" id="detMsg" aria-live="polite">Unggah foto selada keriting untuk memulai segmentasi daun dan klasifikasi MobileNetV2.</p>
+
+                    <div class="det-preview-grid" id="detPreviewGrid">
+                        <figure class="det-frame">
+                            <figcaption>Foto Asli</figcaption>
+                            <div class="det-stage">
+                                <img id="detOrigImg" alt="Pratinjau foto asli selada keriting" hidden>
+                                <p class="det-empty" id="detOrigEmpty">Belum ada foto diunggah.</p>
+                            </div>
+                        </figure>
+                        <figure class="det-frame">
+                            <figcaption>Segmentasi Daun (ExG)</figcaption>
+                            <div class="det-stage">
+                                <canvas id="detSegCanvas" width="320" height="240" aria-label="Visualisasi segmentasi daun selada keriting dan kotak pengukuran lebar daun" hidden></canvas>
+                                <p class="det-empty" id="detSegEmpty">Mask vegetasi &amp; kotak ukur akan tampil di sini.</p>
+                            </div>
+                        </figure>
+                    </div>
+
+                    <div class="stat-strip" id="detMetricStrip"></div>
+                    <div class="class-list" id="detProbList"></div>
+                    <p class="hint" id="detSummary">Model MobileNetV2 (3 kelas fase pertumbuhan) dimuat otomatis saat analisis pertama dijalankan.</p>
                 </article>
             </div>
-
-            <!-- CNN Dataset Manager -->
-            <article class="card">
-                <div class="card-head">
-                    <div>
-                        <h2>CNN Dataset Manager</h2>
-                    </div>
-                    <div class="controls">
-                        <span class="badge info" id="dsTotalBadge">0 Gambar Dataset</span>
-                        <button type="button" class="btn" id="dsBtnExportSplit">Ekspor Split JSON</button>
-                    </div>
-                </div>
-
-                <div class="stat-strip" id="dsStatBar"></div>
-                <div class="class-list spaced-bottom" id="dsClassList"></div>
-
-                <div class="ds-upload-box">
-                    <div class="form-grid">
-                        <label class="form-field" for="dsLabelSelect">
-                            <span>Kelas</span>
-                            <select id="dsLabelSelect">
-                                <option value="masa_pertumbuhan">Masa Pertumbuhan</option>
-                                <option value="mendekati_panen">Mendekati Panen</option>
-                                <option value="siap_panen">Siap Panen</option>
-                                <option value="bukan_selada">Bukan Selada</option>
-                            </select>
-                        </label>
-                        <label class="form-field" for="dsHstInput">
-                            <span>HST (Opsional)</span>
-                            <input type="number" id="dsHstInput" min="1" max="120" placeholder="Mis. 14">
-                        </label>
-                        <label class="form-field" for="dsNotesInput">
-                            <span>Catatan</span>
-                            <input type="text" id="dsNotesInput" maxlength="160" placeholder="Mis. pencahayaan pagi">
-                        </label>
-                        <label class="form-field" for="dsTokenInput">
-                            <span>Token API</span>
-                            <input type="password" id="dsTokenInput" autocomplete="off" placeholder="CAPTURE_SHARED_TOKEN">
-                        </label>
-                    </div>
-
-                    <div class="dropzone" id="dsDropzone">
-                        <input type="file" id="dsFileInput" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple aria-label="Pilih satu atau banyak file gambar">
-                        <div class="dropzone-body">
-                            <b>Pilih atau seret gambar</b>
-                            <small>JPG, PNG, WEBP · maks. 4,5 MB · min. 64×64 px</small>
-                        </div>
-                    </div>
-
-                    <div class="progress" id="dsProgressWrap" hidden>
-                        <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Progres unggah dataset"><span id="dsProgressBar"></span></div>
-                        <span class="hint" id="dsProgressText">Mengunggah…</span>
-                    </div>
-
-                    <p class="hint" id="dsUploadMsg" aria-live="polite"></p>
-
-                    <div class="ds-queue-head" id="dsQueueBar" hidden>
-                        <span class="hint" id="dsQueueCount">0 file dalam antrean preview</span>
-                        <div class="controls">
-                            <button type="button" class="btn sm" id="dsBtnClearQueue">Bersihkan Antrean</button>
-                            <button type="button" class="btn sm" id="dsBtnUpload">Unggah ke Dataset</button>
-                        </div>
-                    </div>
-
-                    <div class="ds-preview-grid" id="dsPreviewList"></div>
-                </div>
-            </article>
-
-            <article class="card">
-                <div class="card-head">
-                    <div>
-                        <h2>Galeri Dataset CNN &amp; Hasil Capture</h2>
-                    </div>
-                </div>
-                <div class="filter-bar">
-                    <label class="form-field filter-search" for="galSearch">
-                        <span>Cari galeri</span>
-                        <input type="text" id="galSearch" placeholder="Nama file, ID, catatan, FNV-1a, tanggal…">
-                    </label>
-                    <label class="form-field" for="galSource">
-                        <span>Sumber</span>
-                        <select id="galSource">
-                            <option value="all">Semua sumber</option>
-                            <option value="dataset">Dataset CNN Berlabel</option>
-                            <option value="capture">Capture Kamera Otomatis</option>
-                        </select>
-                    </label>
-                    <label class="form-field" for="galFilter">
-                        <span>Kelas</span>
-                        <select id="galFilter">
-                            <option value="all">Semua kelas</option>
-                            <option value="siap_panen">Siap Panen</option>
-                            <option value="mendekati_panen">Mendekati Panen</option>
-                            <option value="masa_pertumbuhan">Masa Pertumbuhan</option>
-                            <option value="bukan_selada">Bukan Selada</option>
-                            <option value="belum">Belum dilabeli / diklasifikasi</option>
-                        </select>
-                    </label>
-                </div>
-                <div class="gallery" id="gallery"></div>
-                <div class="pager">
-                    <span class="hint" id="galPageInfo">Halaman 1 dari 1 (0 gambar)</span>
-                    <div class="controls">
-                        <button type="button" class="btn sm" id="galPrev" disabled>Sebelumnya</button>
-                        <button type="button" class="btn sm" id="galNext" disabled>Berikutnya</button>
-                    </div>
-                </div>
-            </article>
         </section>
 
         <!-- Prediksi LSTM -->

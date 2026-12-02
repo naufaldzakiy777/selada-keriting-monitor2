@@ -629,8 +629,7 @@ function rec(dayIdx, width, extra) {
         elements.logZone.value = 'all';
         elements.logRange.value = '0';
         elements.logAgg.value = '0';
-        elements.galFilter.value = 'all';
-        elements.galSource.value = 'all';
+        elements.detPxPerCm.value = '10';
 
         let copiedText = '';
         const domWin = makeSandbox();
@@ -707,17 +706,56 @@ function rec(dayIdx, width, extra) {
         eq(elements.statSoil.children[0].children[1].textContent, '1', 'sampel tanah dalam 1 menit harus 1');
         eq(elements.statTemp.children[0].children[1].textContent, '2', 'sampel suhu tetap 2 (independen)');
 
-        // 2. Navigasi ke Kamera & CNN + uji IP Portal Kamera anti-XSS
+        // 2. Navigasi ke Kamera & CNN + uji Deteksi Kematangan Selada & IP Portal Kamera anti-XSS
         w.location.hash = '#kamera';
         w._listeners.hashchange();
         eq(elements['p-kamera'].hidden, false);
         eq(elements['p-dashboard'].hidden, true);
-        eq(elements.cnnBadge.textContent, 'BELUM ADA MODEL');
-        eq(elements.classList.children.length, 4);
-        eq(elements.cnnSupportMeta.children.length, 4);
-        eq(elements.cnnModelMeta.children.length, 4);
+        eq(elements.detStatusBadge.textContent, 'Siap');
+        eq(elements.detMetricStrip.children.length, 4);
+        eq(elements.detProbList.children.length, 4);
+        eq(elements.detReset.disabled, true);
+        eq(elements.camAnalyzeSnap.disabled, true);
+        // Uji kalibrasi px/cm dinamis & transparan
+        elements.detPxPerCm.value = '12.5';
+        elements.detPxPerCm.dispatch('input');
+        assert(elements.detCalibNote.textContent.includes('12.5 px/cm'), 'catatan kalibrasi harus mencerminkan 12.5 px/cm');
         assert(elements.camLanInfo.textContent.includes('HTTP LAN'), 'info portal harus menyebut HTTP LAN');
         assert(!elements.camLanInfo.textContent.includes('Colab'), 'info portal tidak boleh memuat referensi Colab');
+
+        // Uji segmentasi ExG nyata (selada vs non-selada vs gelap) lewat LettuceDetector
+        const makeRgba = (wPx, hPx, fn) => {
+            const buf = new Uint8ClampedArray(wPx * hPx * 4);
+            for (let y = 0; y < hPx; y++) {
+                for (let x = 0; x < wPx; x++) {
+                    const [r, g, b] = fn(x, y);
+                    const o = (y * wPx + x) * 4;
+                    buf[o] = r; buf[o + 1] = g; buf[o + 2] = b; buf[o + 3] = 255;
+                }
+            }
+            return buf;
+        };
+        const segLettuce = w.LettuceDetector.segmentLettuceLeaf(
+            makeRgba(120, 90, (x, y) => (x >= 25 && x <= 95 && y >= 20 && y <= 70 ? [52, 168, 48] : [96, 78, 60])),
+            120, 90, 240, 180
+        );
+        eq(segLettuce.isLettuce, true, 'citra daun selada hijau harus lolos validasi ExG');
+        assert(segLettuce.greenIndexPct > 20, 'indeks hijau daun harus > 20%: ' + segLettuce.greenIndexPct);
+        assert(segLettuce.leafWidthPx >= 130, 'lebar daun terskala harus >= 130px: ' + segLettuce.leafWidthPx);
+
+        const segNonLettuce = w.LettuceDetector.segmentLettuceLeaf(
+            makeRgba(120, 90, () => [180, 130, 118]),
+            120, 90, 120, 90
+        );
+        eq(segNonLettuce.isLettuce, false, 'citra non-selada harus ditolak jujur oleh gerbang ExG');
+        assert(segNonLettuce.rejectReason.includes('Indeks hijau'), 'alasan penolakan harus menjelaskan indeks hijau');
+
+        const segDark = w.LettuceDetector.segmentLettuceLeaf(
+            makeRgba(120, 90, () => [6, 8, 6]),
+            120, 90, 120, 90
+        );
+        eq(segDark.isLettuce, false, 'citra terlalu gelap harus ditolak');
+        assert(segDark.rejectReason.includes('gelap'), 'alasan penolakan harus menyebut terlalu gelap');
 
         // Tolak payload XSS javascript: pada IP Portal
         elements.camIp.value = 'javascript:alert(1)';
@@ -874,11 +912,36 @@ function rec(dayIdx, width, extra) {
         G.stop();
     });
 
-    await test('anti-leak: kegagalan kamera menghentikan polling status & progress upload disembunyikan', () => {
+    await test('anti-leak: kegagalan kamera menghentikan polling status & inferensi TF.js membuang tensor di finally', () => {
         assert(/fail\s*=\s*\(\)\s*=>\s*\{[\s\S]*?clearInterval\(cam\.statusTimer\)/.test(appJs),
             'handler gagal kamera wajib clearInterval(cam.statusTimer)');
-        assert(/finally\s*\{\s*dsUploading = false;[\s\S]*?progWrap\.hidden = true;/.test(appJs),
-            'progress upload wajib disembunyikan setelah batch selesai');
+        assert(/finally\s*\{\s*if \(input && typeof input\.dispose === 'function'\) input\.dispose\(\);\s*if \(pred && typeof pred\.dispose === 'function'\) pred\.dispose\(\);\s*\}/.test(appJs),
+            'runMobileNetInference wajib membuang tensor input & pred di blok finally');
+    });
+
+    await test('Deteksi Kematangan Selada: panel dataset/model manual dihapus dari #p-kamera & artefak models/tfjs + vercel.json valid', () => {
+        ['btnCnnReloadModel', 'btnCnnValidateModel', 'cnnModelFilesInput', 'dsDropzone', 'dsBtnUpload', 'dsStatBar', 'galSearch', 'id="gallery"'].forEach(removed => {
+            assert(!html.includes(removed), 'elemen lama harus sudah dihapus dari index.html: ' + removed);
+        });
+        ['detDropzone', 'detFileInput', 'detOrigImg', 'detSegCanvas', 'detPxPerCm', 'detMetricStrip', 'detProbList', 'detReset', 'camAnalyzeSnap'].forEach(reqId => {
+            assert(html.includes(reqId), 'elemen deteksi baru wajib ada di index.html: ' + reqId);
+        });
+
+        const tfjsJsonPath = path.join(root, 'models/tfjs/model.json');
+        assert(fs.existsSync(tfjsJsonPath), 'models/tfjs/model.json wajib ada');
+        const mj = JSON.parse(fs.readFileSync(tfjsJsonPath, 'utf8'));
+        eq(mj.format, 'layers-model');
+        eq(mj.modelTopology.model_config.config.layers.length, 158, 'MobileNetV2 harus memiliki 158 layer');
+        eq(mj.weightsManifest[0].weights.length, 264, 'harus ada 264 tensor bobot');
+        eq(mj.weightsManifest[0].paths.length, 3, 'bobot harus terbagi 3 shard');
+        mj.weightsManifest[0].paths.forEach(p => {
+            const full = path.join(root, 'models/tfjs', p);
+            assert(fs.existsSync(full) && fs.statSync(full).size > 1000000, 'shard TF.js wajib ada & tidak kosong: ' + p);
+        });
+
+        const vercelCfg = JSON.parse(read('vercel.json'));
+        assert(vercelCfg.functions['api/kelompok5/capture.py'].excludeFiles.includes('models/tfjs'), 'vercel.json capture harus exclude models/tfjs');
+        assert(vercelCfg.functions['api/kelompok5/dataset.py'].excludeFiles.includes('models/tfjs'), 'vercel.json dataset harus exclude models/tfjs');
     });
 
     await test('LSTM: pelatihan ganda dicegah & hasil store yang gagal tidak dianggap sukses', () => {
