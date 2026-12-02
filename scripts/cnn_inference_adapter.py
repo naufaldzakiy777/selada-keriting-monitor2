@@ -969,13 +969,6 @@ class CNNInferenceAdapter:
                 "active_model": self.get_status_dict(),
             }
 
-    def clear_active_model(self):
-        """Resets the adapter to the `BELUM ADA MODEL` state."""
-        with self._lock:
-            self._active_state = None
-            self._last_error = None
-            return self.get_status_dict()
-
     @property
     def is_ready(self):
         with self._lock:
@@ -1030,20 +1023,6 @@ class CNNInferenceAdapter:
                 "notes": st["notes"],
                 "last_error": self._last_error,
             }
-
-    def preprocess(self, pil_img):
-        """
-        Preprocesses `pil_img` using the active model's exact `input_shape` and
-        `preprocessing` configuration.
-        """
-        with self._lock:
-            if self._active_state is None:
-                raise RuntimeError("Tidak ada model aktif untuk preprocessing (status: BELUM ADA MODEL)")
-            return preprocess_image_tensor(
-                pil_img,
-                self._active_state["input_shape"],
-                self._active_state["preprocessing"],
-            )
 
     def predict(self, pil_img, leaf_width_px=None, timestamp_ms=None):
         """

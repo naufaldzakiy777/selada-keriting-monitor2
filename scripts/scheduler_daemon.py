@@ -18,15 +18,13 @@ Features:
 
 import os
 import sys
-import time
 import json
 import threading
 import argparse
-import urllib.request
-import urllib.error
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime
 from io import BytesIO
+from urllib.parse import urlparse, parse_qs
 from PIL import Image
 
 # Import computer vision pipeline
@@ -35,9 +33,7 @@ try:
 except ImportError:
     from scripts.growth_cv_pipeline import LettuceCVPipeline, WIB_TIMEZONE
 
-# ----------------------------------------------------------------------------
-# Campaign Specifications
-# ----------------------------------------------------------------------------
+# Campaign specifications
 CONFIG = {
     "total_days": 42,
     "target_valid_images": 1600,
@@ -118,27 +114,6 @@ class LeafGrowthScheduler:
             except Exception as e:
                 self._log(f"Failed to read historical metadata: {e}", "WARN")
 
-    def capture_from_camera(self, host):
-        """Attempts HTTP snapshot capture from physical ESP32-CAM."""
-        snapshot_url = f"http://{host}/capture"
-        req = urllib.request.Request(snapshot_url, headers={"User-Agent": "SeladaMonitor-Scheduler/1.0"})
-        
-        for attempt in range(1, self.cfg["max_retries"] + 1):
-            try:
-                self._log(f"Attempting camera capture from {snapshot_url} (attempt {attempt}/{self.cfg['max_retries']})...")
-                with urllib.request.urlopen(req, timeout=self.cfg["camera_timeout_seconds"]) as resp:
-                    if resp.status == 200:
-                        img_bytes = resp.read()
-                        pil_img = Image.open(BytesIO(img_bytes)).convert("RGB")
-                        self._log("Camera capture successful.")
-                        return pil_img, None
-            except Exception as e:
-                self._log(f"Capture attempt {attempt} failed: {e}", "WARN")
-                if attempt < self.cfg["max_retries"]:
-                    time.sleep(self.cfg["retry_delay_seconds"])
-        
-        return None, f"ESP32-CAM unreachable at {host} after {self.cfg['max_retries']} retries"
-
     def record_failure(self, slot_key, error_msg, dt_wib, hst_day):
         """Records genuine capture failure without generating fake measurements."""
         now_ts = int(dt_wib.timestamp() * 1000)
@@ -169,40 +144,6 @@ class LeafGrowthScheduler:
         self.executed_slots.add(slot_key)
         self._log(f"Recorded capture failure for slot {slot_key}: {error_msg}", "ERROR")
         return record
-
-    def run_slot(self, force=False, hst_day=1):
-        """Executes a 10-minute capture slot with 100% genuine data discipline."""
-        now_wib = self.get_wib_now()
-        slot_key = self.get_slot_key(now_wib)
-
-        if not force and slot_key in self.executed_slots:
-            self._log(f"Slot {slot_key} already executed. Skipping to prevent duplicate.")
-            return None
-
-        if not force and not self.is_within_window(now_wib):
-            self._log(f"Current time {now_wib.strftime('%H:%M WIB')} is outside capture window ({self.cfg['start_time_wib']} - {self.cfg['end_time_wib']} WIB).")
-            return None
-
-        self._log(f"=== Starting Scheduled Capture Slot: {slot_key} ===")
-        pil_img, err = self.capture_from_camera(self.cfg["camera_host"])
-
-        if pil_img is None:
-            # Strictly record real failure without synthesizing fake rosette images or fake measurements
-            return self.record_failure(slot_key, err, now_wib, hst_day)
-
-        # Process genuine physical camera frame through Computer Vision Pipeline
-        now_ts = int(now_wib.timestamp() * 1000)
-        res = self.pipeline.process_image(
-            input_image=pil_img,
-            plant_id=self.cfg["plant_id"],
-            hst_day=hst_day,
-            timestamp=now_ts,
-            camera_id=self.cfg["camera_id"]
-        )
-
-        self.executed_slots.add(slot_key)
-        self._log(f"Slot {slot_key} completed successfully: Width={res['leaf_width_px']}px, Area={res['leaf_area_px']}px2, QC={res['quality_status']}")
-        return res
 
     @staticmethod
     def compute_fnv1a_hex(data_bytes):
@@ -341,7 +282,6 @@ class LeafGrowthScheduler:
                 self._send_json(200, {"ok": True})
 
             def do_GET(self):
-                from urllib.parse import urlparse, parse_qs
                 parsed = urlparse(self.path)
                 clean = parsed.path
                 qs = parse_qs(parsed.query)
@@ -356,19 +296,40 @@ class LeafGrowthScheduler:
                     return
                 super().do_GET()
 
+            def _read_body(self, max_bytes=4_500_000):
+                raw_len = self.headers.get("Content-Length")
+                if raw_len is None:
+                    return b"", None
+                try:
+                    length = int(raw_len)
+                except ValueError:
+                    return None, (400, {"ok": False, "error": "Invalid Content-Length header"})
+                if length < 0:
+                    return None, (400, {"ok": False, "error": "Invalid negative Content-Length header"})
+                if length > max_bytes:
+                    return None, (413, {"ok": False, "error": "Payload exceeds limit"})
+                data = self.rfile.read(length) if length > 0 else b""
+                if len(data) != length:
+                    return None, (400, {"ok": False, "error": "Truncated request body"})
+                return data, None
+
             def do_POST(self):
-                from urllib.parse import urlparse, parse_qs
                 parsed = urlparse(self.path)
                 clean = parsed.path
                 qs = parse_qs(parsed.query)
                 if clean == "/api/kelompok5/dataset":
-                    length = int(self.headers.get("Content-Length", "0"))
-                    raw = self.rfile.read(length) if length > 0 else b""
+                    raw, err = self._read_body(4_500_000)
+                    if err:
+                        self._send_json(err[0], err[1])
+                        return
                     action = (qs.get("action") or [""])[0].strip().lower()
                     if action == "register_model":
                         try:
                             payload = json.loads(raw.decode("utf-8")) if raw else {}
                         except Exception:
+                            self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                            return
+                        if not isinstance(payload, dict):
                             self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
                             return
                         code, res = ds_service.register_model(payload, self.headers)
@@ -379,12 +340,13 @@ class LeafGrowthScheduler:
                 if clean != "/api/kelompok5/capture":
                     self.send_error(404); return
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    if length < 100 or length > 8 * 1024 * 1024:
+                    raw, err = self._read_body(8 * 1024 * 1024)
+                    if err:
+                        self._send_json(err[0], {"ok": False, "confirmed": False, "error": err[1]["error"]})
+                        return
+                    length = len(raw)
+                    if length < 100:
                         raise ValueError("Invalid JPEG payload size")
-                    raw = self.rfile.read(length)
-                    if len(raw) != length:
-                        raise ValueError("Truncated request body")
                     result = scheduler.ingest_synced_photo(
                         raw, file_name="wifi-camera-upload.jpg",
                         expected_size=self.headers.get("X-File-Size", length),
@@ -400,11 +362,15 @@ class LeafGrowthScheduler:
             def do_PATCH(self):
                 clean = self.path.split("?", 1)[0]
                 if clean == "/api/kelompok5/dataset":
-                    length = int(self.headers.get("Content-Length", "0"))
-                    raw = self.rfile.read(length) if length > 0 else b"{}"
+                    raw, err = self._read_body(4_500_000)
+                    if err:
+                        self._send_json(err[0], err[1])
+                        return
                     try:
-                        payload = json.loads(raw.decode("utf-8"))
+                        payload = json.loads(raw.decode("utf-8")) if raw else {}
                     except Exception:
+                        self._send_json(400, {"ok": False, "error": "Invalid JSON"}); return
+                    if not isinstance(payload, dict):
                         self._send_json(400, {"ok": False, "error": "Invalid JSON"}); return
                     code, res = ds_service.update_record(payload, self.headers)
                     self._send_json(code, res)
@@ -417,16 +383,21 @@ class LeafGrowthScheduler:
             def do_DELETE(self):
                 clean = self.path.split("?", 1)[0]
                 if clean == "/api/kelompok5/dataset":
-                    from urllib.parse import urlparse, parse_qs
                     qs = parse_qs(urlparse(self.path).query)
                     ds_id = (qs.get("dataset_id") or [None])[0]
                     if not ds_id:
-                        length = int(self.headers.get("Content-Length", "0"))
-                        if length > 0:
+                        raw, err = self._read_body(4_500_000)
+                        if err:
+                            self._send_json(err[0], err[1])
+                            return
+                        if raw:
                             try:
-                                ds_id = json.loads(self.rfile.read(length).decode("utf-8")).get("dataset_id")
+                                body = json.loads(raw.decode("utf-8"))
                             except Exception:
-                                pass
+                                self._send_json(400, {"ok": False, "error": "Invalid JSON"}); return
+                            if not isinstance(body, dict):
+                                self._send_json(400, {"ok": False, "error": "Invalid JSON"}); return
+                            ds_id = body.get("dataset_id")
                     code, res = ds_service.delete_record(ds_id, self.headers)
                     self._send_json(code, res)
                     return

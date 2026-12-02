@@ -12,6 +12,13 @@
         temp: { min: 15, max: 24, tolerated: 28 }
     };
 
+    function soilBounds() {
+        const S = window.ConfigStore && typeof window.ConfigStore.get === 'function' ? window.ConfigStore.get() : null;
+        const min = S && Number.isFinite(Number(S.dry)) ? Number(S.dry) : P.soil.min;
+        const max = S && Number.isFinite(Number(S.wet)) ? Number(S.wet) : P.soil.max;
+        return min < max ? { min, max } : P.soil;
+    }
+
     const esc = s => Sec.escapeHTML(s);
 
     class AIAssistant {
@@ -25,13 +32,14 @@
 
         diagnose(sensor) {
             if (!sensor || !Number.isFinite(sensor.tanah)) return null;
+            const soil = soilBounds();
             const issues = [];
             const tips = [];
-            if (sensor.tanah < P.soil.min) {
-                issues.push(`Tanah kering (${sensor.tanah}%, batas ${P.soil.min}%).`);
+            if (sensor.tanah < soil.min) {
+                issues.push(`Tanah kering (${sensor.tanah}%, batas ${soil.min}%).`);
                 tips.push('Irigasi perlu menyala agar turgor sel dan perakaran terjaga.');
-            } else if (sensor.tanah > P.soil.max) {
-                issues.push(`Tanah terlalu basah (${sensor.tanah}%, batas ${P.soil.max}%).`);
+            } else if (sensor.tanah > soil.max) {
+                issues.push(`Tanah terlalu basah (${sensor.tanah}%, batas ${soil.max}%).`);
                 tips.push('Hentikan irigasi untuk mencegah akar kekurangan oksigen dan penyakit Pythium.');
             }
             if (sensor.udara < P.air.min) {
@@ -103,8 +111,9 @@
 
             // 3. Fisiologi Tipburn (diprioritaskan sebelum kata umum 'daun'/'tanah')
             if (has('tipburn', 'gosong', 'ujung daun')) {
+                const soil = soilBounds();
                 return '<b>Tipburn</b> adalah ujung daun muda yang mengering akibat kalsium tidak terdistribusi. ' +
-                    `Jaga kelembapan udara ${P.air.min}–${P.air.max}%, hindari tanah kering di bawah ${P.soil.min}%, dan pastikan ada aliran udara.`;
+                    `Jaga kelembapan udara ${P.air.min}–${P.air.max}%, hindari tanah kering di bawah ${soil.min}%, dan pastikan ada aliran udara.`;
             }
 
             // 4. Diagnosa kondisi real-time (diprioritaskan sebelum kata umum 'tanah'/'suhu')
@@ -125,8 +134,9 @@
 
             // 6. Kelembapan tanah & kontrol histeresis pompa
             if (has('tanah', 'pompa', 'irigasi', 'siram')) {
-                return `<b>Kelembapan tanah optimal ${P.soil.min}–${P.soil.max}%.</b><br>` +
-                    `• Di bawah ${P.soil.min}%: pompa menyala.<br>• Di atas ${P.soil.max}%: pompa mati.<br>` +
+                const soil = soilBounds();
+                return `<b>Kelembapan tanah optimal ${soil.min}–${soil.max}%.</b><br>` +
+                    `• Di bawah ${soil.min}%: pompa menyala.<br>• Di atas ${soil.max}%: pompa mati.<br>` +
                     '• Di antaranya: status pompa dipertahankan (histeresis) agar relay tidak bolak-balik.' +
                     (sensor ? `<br><br>Pembacaan terakhir: <b>${sensor.tanah}%</b>.` : '');
             }
@@ -146,7 +156,8 @@
 
             // 8. Pertanyaan "kering" umum yang tidak menyebut tanah/daun spesifik
             if (has('kering')) {
-                return '<b>Penanganan kondisi kering:</b> jaga kelembapan tanah pada rentang <b>65–78%</b> dan kelembapan udara <b>60–80%</b> untuk mencegah layu serta tipburn.';
+                const soil = soilBounds();
+                return `<b>Penanganan kondisi kering:</b> jaga kelembapan tanah pada rentang <b>${soil.min}–${soil.max}%</b> dan kelembapan udara <b>${P.air.min}–${P.air.max}%</b> untuk mencegah layu serta tipburn.`;
             }
 
             return `Saya belum paham pertanyaan "<i>${esc(rawQuestion)}</i>". Coba tanyakan soal kondisi sensor, tanah dan pompa, suhu, panen dan lebar daun, klasifikasi CNN, atau prediksi LSTM.`;
@@ -155,7 +166,7 @@
         stageLabel(ord) {
             const C = window.GrowthStore.CLASSES;
             const key = Object.keys(C).find(k => C[k].ord === ord);
-            return key ? C[key].label : '—';
+            return key ? C[key].label : '--';
         }
 
         render(container) {

@@ -1,16 +1,11 @@
 /**
- * ==============================================================================
- * MODULE: FIREBASE CONFIG, SECURITY UTILS & RTDB EDGE CLIENT
- * Hardened for: Serverless Edge Security, Data Source Segregation, Input Sanitization
- * ==============================================================================
+ * Firebase config, security utilities, and RTDB edge client.
  */
 
 (function (window) {
     'use strict';
 
-    // ==============================================================================
-    // 1. SECURITY & SANITIZATION UTILITIES (Zero-dependency defensive programming)
-    // ==============================================================================
+    // Security and sanitization utilities
     const SecurityUtils = {
         /**
          * Escape HTML special characters to prevent DOM-based XSS
@@ -147,9 +142,7 @@
 
     window.SecurityUtils = SecurityUtils;
 
-    // ==============================================================================
-    // 2. CONFIGURATION STORE & PERSISTENCE
-    // ==============================================================================
+    // Configuration store and persistence
     const CACHE_KEY = 'selada_telemetry_live_cache_v3';
     const SETTINGS_KEY = 'selada-dash-v3';
 
@@ -251,9 +244,7 @@
         return u;
     }
 
-    // ==============================================================================
-    // 3. HARDENED FIREBASE EDGE CLIENT WITH STRICT DATA SEPARATION
-    // ==============================================================================
+    // Firebase RTDB edge client with strict data separation
     class FirebaseClient {
         constructor() {
             this.listeners = [];
@@ -495,16 +486,27 @@
                 const json = await response.json();
                 let rows = this.parseDatabaseResponse(json, 'live');
 
-                // Fallback non-destruktif: bila node /kelompok5.json kosong tetapi data lama ada di root (/.json), baca root
+                // Fallback non-destruktif: cek /history.json dengan limitToLast terlebih dahulu agar tidak mengunduh seluruh root RTDB
                 if (rows.length === 0 && /\/kelompok5\.json$/i.test(reqUrl)) {
-                    const rootUrl = reqUrl.replace(/\/kelompok5\.json$/i, '/.json');
-                    const rootResp = await fetch(rootUrl + query, {
+                    const histUrl = reqUrl.replace(/\/kelompok5\.json$/i, '/history.json');
+                    const histResp = await fetch(histUrl + query, {
                         signal: controller.signal,
                         cache: 'no-store'
                     });
-                    if (rootResp && rootResp.ok) {
-                        const rootJson = await rootResp.json();
-                        rows = this.parseDatabaseResponse(rootJson, 'live');
+                    if (histResp && histResp.ok) {
+                        const histJson = await histResp.json();
+                        rows = this.parseDatabaseResponse(histJson, 'live');
+                    }
+                    if (rows.length === 0) {
+                        const rootUrl = reqUrl.replace(/\/kelompok5\.json$/i, '/.json');
+                        const rootResp = await fetch(rootUrl + query, {
+                            signal: controller.signal,
+                            cache: 'no-store'
+                        });
+                        if (rootResp && rootResp.ok) {
+                            const rootJson = await rootResp.json();
+                            rows = this.parseDatabaseResponse(rootJson, 'live');
+                        }
                     }
                 }
                 return rows;
@@ -533,9 +535,7 @@
             }
         }
 
-        // ==============================================================================
-        // POLLING ENGINE WITH RACE-CONDITION MUTEX (100% REAL DATA ONLY)
-        // ==============================================================================
+        // Polling engine with generation guard and fetch mutex
         async pollCycle(epoch) {
             // Generation guard: a cycle started before the most recent start()/stop()
             // must never reschedule itself, otherwise restart() would leak an extra
@@ -715,10 +715,6 @@
 
         getAll() {
             return this.liveRecords.slice();
-        }
-
-        getSource() {
-            return this.currentSource;
         }
     }
 

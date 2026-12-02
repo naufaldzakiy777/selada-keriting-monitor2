@@ -30,9 +30,7 @@ try:
 except ImportError:
     from scripts.cnn_inference_adapter import get_default_cnn_adapter, STATUS_NO_MODEL
 
-# ----------------------------------------------------------------------------
-# Constants & Configuration
-# ----------------------------------------------------------------------------
+# Constants and configuration
 WIB_TIMEZONE = timezone(timedelta(hours=7)) # Asia/Jakarta UTC+7
 CAMPAIGN_START_HST = 1
 CAMPAIGN_END_HST = 42

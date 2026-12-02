@@ -1684,5 +1684,50 @@ class TestExternalColabCNNInferenceAdapter(unittest.TestCase):
         self.assertAlmostEqual(sum(pred["cnn_probabilities"].values()), 1.0, places=2)
 
 
+class TestDatasetHandlerSecurity(unittest.TestCase):
+    def test_negative_content_length_rejected_with_400(self):
+        from dataset import handler as DatasetHandler
+
+        inst = DatasetHandler.__new__(DatasetHandler)
+        inst.headers = {"Content-Length": "-1"}
+        inst.rfile = io.BytesIO(b"should_not_be_read")
+        data, err = inst._read_body_bytes()
+        self.assertIsNone(data)
+        self.assertIsNotNone(err)
+        self.assertEqual(err[0], 400)
+        self.assertIn("negative", err[1]["error"].lower())
+
+    def test_register_model_rejects_path_traversal_models_dir(self):
+        from dataset import CNNDatasetService
+        from scripts.cnn_inference_adapter import CNNInferenceAdapter
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svc = CNNDatasetService(
+                shared_token="tok-sec",
+                cnn_adapter=CNNInferenceAdapter(models_dir=tmpdir, auto_load=False),
+            )
+            code, res = svc.register_model(
+                {"mode": "reload_dir", "models_dir": "/etc"},
+                {"Authorization": "Bearer tok-sec"},
+            )
+            self.assertEqual(code, 422)
+            self.assertFalse(res["ok"])
+
+    def test_delete_non_dict_json_body_returns_400(self):
+        from dataset import handler as DatasetHandler
+
+        sent = []
+        inst = DatasetHandler.__new__(DatasetHandler)
+        inst.path = "/api/kelompok5/dataset"
+        raw = b"[1, 2, 3]"
+        inst.headers = {"Content-Length": str(len(raw))}
+        inst.rfile = io.BytesIO(raw)
+        inst._send_json = lambda code, payload: sent.append((code, payload))
+        inst.do_DELETE()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], 400)
+        self.assertFalse(sent[0][1]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

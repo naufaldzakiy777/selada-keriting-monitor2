@@ -53,9 +53,7 @@ for _p in (_REPO_ROOT, _SCRIPTS_DIR):
 
 from growth_cv_pipeline import LettuceCVPipeline, WIB_TIMEZONE
 
-# ----------------------------------------------------------------------------
-# Constants & Hardened Limits
-# ----------------------------------------------------------------------------
+# Constants and hardened limits
 MIN_PAYLOAD_BYTES = 100
 # Vercel Serverless Function request body hard limit is 4.5 MB
 MAX_PAYLOAD_BYTES = 4_500_000
@@ -155,9 +153,7 @@ def parse_and_validate_slot_key(slot_key_str):
     return True, slot_dt_wib, None
 
 
-# ----------------------------------------------------------------------------
-# Vercel Blob Storage Adapter (Idempotent Overwrite + Fenced Cleanup)
-# ----------------------------------------------------------------------------
+# Vercel Blob storage adapter (idempotent overwrite and fenced cleanup)
 class VercelBlobStorage:
     """
     Uploads CV image artifacts (orig.jpg, mask.png, overlay.jpg) to Vercel Blob
@@ -294,9 +290,7 @@ class VercelBlobStorage:
         return result
 
 
-# ----------------------------------------------------------------------------
-# Firebase Realtime Database Atomic Store (Mandatory ETag CAS + Fencing Token)
-# ----------------------------------------------------------------------------
+# Firebase RTDB atomic store (ETag CAS and fencing token)
 class FirebaseRTDBStore:
     """
     Persists CV growth metadata and enforces atomic per-slot deduplication in
@@ -679,9 +673,7 @@ class FirebaseRTDBStore:
             return False
 
 
-# ----------------------------------------------------------------------------
-# Serverless Capture Ingestor
-# ----------------------------------------------------------------------------
+# Serverless capture ingestor
 class ServerlessCaptureIngestor:
     """
     Stateless serverless ingestor that coordinates fail-closed authentication,
@@ -1150,9 +1142,7 @@ class ServerlessCaptureIngestor:
         }
 
 
-# ----------------------------------------------------------------------------
-# Vercel Python Serverless Function Entrypoint
-# ----------------------------------------------------------------------------
+# Vercel Python serverless function entrypoint
 def get_default_ingestor():
     """Creates a fresh ingestor bound to current environment variables."""
     return ServerlessCaptureIngestor()

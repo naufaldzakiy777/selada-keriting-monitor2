@@ -3,21 +3,24 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="color-scheme" content="light dark">
+    <meta name="color-scheme" content="dark">
     <title>Selada Keriting Monitor · Kelompok 5</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22v-7'/%3E%3Cpath d='M9 15c-3 0-5-2-5-5 0-3 2-6 8-8 6 2 8 5 8 8 0 3-2 5-5 5'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"></noscript>
     <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
+<a class="skip-link visually-hidden" href="#main-content">Lewati ke konten utama</a>
 <div class="app">
 
     <!-- Navigasi: sidebar di desktop, bar bawah di ponsel (satu elemen, tanpa duplikat) -->
     <nav class="nav" id="nav" aria-label="Navigasi utama">
         <div class="nav-brand">
             <span class="nav-logo" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-7"/><path d="M9 15c-3 0-5-2-5-5 0-3 2-6 8-8 6 2 8 5 8 8 0 3-2 5-5 5"/></svg>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-7"/><path d="M9 15c-3 0-5-2-5-5 0-3 2-6 8-8 6 2 8 5 8 8 0 3-2 5-5 5"/></svg>
             </span>
             <span class="nav-brand-text"><b>Selada Keriting</b><small>Kelompok 5</small></span>
         </div>
@@ -39,45 +42,45 @@
         </a>
     </nav>
 
-    <main class="main">
+    <main class="main" id="main-content" tabindex="-1">
         <header class="topbar">
             <div class="topbar-text">
-                <h1 id="ptitle">Dashboard</h1>
+                <h1 id="ptitle" tabindex="-1">Dashboard</h1>
                 <p id="psub"></p>
             </div>
             <span class="badge muted" id="connBadge" aria-live="polite">Menghubungkan…</span>
         </header>
 
-        <!-- ============ DASHBOARD ============ -->
+        <!-- Dashboard -->
         <section class="page" id="p-dashboard">
             <div class="kpi-grid">
-                <article class="kpi">
+                <article class="kpi kpi-primary">
                     <span class="kpi-label">Kelembapan Tanah</span>
-                    <div class="kpi-value"><b id="vSoil">—</b><small>%</small></div>
+                    <div class="kpi-value"><b id="vSoil">--</b><small>%</small></div>
                     <span class="badge muted" id="bSoil">NO DATA</span>
                     <span class="kpi-sub" id="sSoil">Target 65–78%</span>
                 </article>
                 <article class="kpi">
                     <span class="kpi-label">Suhu Udara</span>
-                    <div class="kpi-value"><b id="vTemp">—</b><small>°C</small></div>
+                    <div class="kpi-value"><b id="vTemp">--</b><small>°C</small></div>
                     <span class="badge muted" id="bTemp">NO DATA</span>
                     <span class="kpi-sub">Ideal 15–24°C</span>
                 </article>
                 <article class="kpi">
                     <span class="kpi-label">Kelembapan Udara</span>
-                    <div class="kpi-value"><b id="vAir">—</b><small>%</small></div>
+                    <div class="kpi-value"><b id="vAir">--</b><small>%</small></div>
                     <span class="badge muted" id="bAir">NO DATA</span>
                     <span class="kpi-sub">Ideal 60–80%</span>
                 </article>
                 <article class="kpi">
                     <span class="kpi-label">Pompa / Relay</span>
-                    <div class="kpi-value"><b id="vPump">—</b></div>
+                    <div class="kpi-value"><b id="vPump">--</b></div>
                     <span class="badge muted" id="bPump">NO DATA</span>
                     <span class="kpi-sub">Feedback relay dari ESP32</span>
                 </article>
                 <article class="kpi">
                     <span class="kpi-label">Lebar Daun</span>
-                    <div class="kpi-value"><b id="vLeaf">—</b><small>px</small></div>
+                    <div class="kpi-value"><b id="vLeaf">--</b><small>px</small></div>
                     <span class="badge muted" id="bLeaf">NO DATA</span>
                     <span class="kpi-sub" id="sLeaf">Belum ada citra valid</span>
                 </article>
@@ -134,29 +137,34 @@
                     </div>
                 </div>
                 <div class="filter-bar">
-                    <input type="text" id="logSearch" placeholder="Cari waktu, zona, suhu, kelembapan…" aria-label="Cari riwayat telemetri">
-                    <select id="logZone" aria-label="Filter zona kelembapan tanah">
+                    <label class="visually-hidden" for="logSearch">Cari riwayat telemetri</label>
+                    <input type="text" id="logSearch" placeholder="Cari waktu, zona, suhu, kelembapan…">
+                    <label class="visually-hidden" for="logZone">Filter zona kelembapan tanah</label>
+                    <select id="logZone">
                         <option value="all">Semua zona</option>
                         <option value="dry">Kering</option>
                         <option value="ok">Optimal</option>
                         <option value="wet">Basah</option>
                     </select>
-                    <select id="logRange" aria-label="Rentang waktu riwayat">
+                    <label class="visually-hidden" for="logRange">Rentang waktu riwayat</label>
+                    <select id="logRange">
                         <option value="0">Semua waktu</option>
                         <option value="300">5 menit terakhir</option>
                         <option value="900">15 menit terakhir</option>
                         <option value="3600">1 jam terakhir</option>
                         <option value="86400">24 jam terakhir</option>
                     </select>
-                    <select id="logAgg" aria-label="Mode agregasi data">
+                    <label class="visually-hidden" for="logAgg">Mode agregasi data</label>
+                    <select id="logAgg">
                         <option value="0">Per pembacaan</option>
                         <option value="1">Rata-rata per menit</option>
                     </select>
                 </div>
-                <div class="table-wrap">
+                <div class="table-wrap" tabindex="0" role="region" aria-label="Tabel riwayat pengamatan dan telemetri">
                     <table>
+                        <caption class="visually-hidden">Riwayat pengamatan dan telemetri sensor selada keriting</caption>
                         <thead>
-                            <tr><th>Waktu</th><th>Tanah</th><th>Udara</th><th>Suhu</th><th>Zona</th><th>Pompa</th></tr>
+                            <tr><th scope="col">Waktu</th><th scope="col">Tanah</th><th scope="col">Udara</th><th scope="col">Suhu</th><th scope="col">Zona</th><th scope="col">Pompa</th></tr>
                         </thead>
                         <tbody id="logBody"></tbody>
                     </table>
@@ -184,49 +192,50 @@
                     </div>
                 </div>
                 <div class="form-grid">
-                    <label class="form-field span-2">
+                    <label class="form-field span-2" for="cfgFirebase">
                         <span>URL Firebase RTDB</span>
                         <input type="text" id="cfgFirebase" inputmode="url" autocomplete="off" placeholder="https://selada-a9428-default-rtdb.asia-southeast1.firebasedatabase.app/">
                     </label>
-                    <label class="form-field">
+                    <label class="form-field" for="cfgPoll">
                         <span>Interval Polling (ms)</span>
                         <input type="number" id="cfgPoll" min="1000" max="60000" step="500" value="2000">
                     </label>
-                    <label class="form-field">
+                    <label class="form-field" for="cfgOffline">
                         <span>Batas Offline ESP32 (detik)</span>
                         <input type="number" id="cfgOffline" min="5" max="300" step="1" value="15">
                     </label>
-                    <label class="form-field">
+                    <label class="form-field" for="cfgDry">
                         <span>Batas Kering Pompa ON (%)</span>
                         <input type="number" id="cfgDry" min="10" max="90" step="1" value="65">
                     </label>
-                    <label class="form-field">
+                    <label class="form-field" for="cfgWet">
                         <span>Batas Basah Pompa OFF (%)</span>
                         <input type="number" id="cfgWet" min="15" max="98" step="1" value="78">
                     </label>
                 </div>
-                <p class="hint" id="cfgStatus" aria-live="polite">Koneksi membaca node /kelompok5 dan fallback otomatis ke root RTDB bila diperlukan.</p>
+                <p class="hint" id="cfgStatus" aria-live="polite">Koneksi membaca node /kelompok5 dengan fallback otomatis ke root RTDB bila diperlukan.</p>
             </article>
         </section>
 
-        <!-- ============ KAMERA & CNN ============ -->
+        <!-- Kamera dan CNN -->
         <section class="page" id="p-kamera" hidden>
             <div class="split">
                 <article class="card">
                     <div class="card-head">
                         <div>
                             <h2>Kamera ESP32-CAM</h2>
-                            <p class="hint">Pantauan langsung &amp; sumber citra untuk pengukuran Lebar Daun serta model CNN</p>
+                            <p class="hint">Pantauan langsung dan sumber citra untuk pengukuran lebar daun serta klasifikasi CNN.</p>
                         </div>
                         <span class="badge muted" id="camBadge">Terputus</span>
                     </div>
                     <div class="field-row">
-                        <input type="text" id="camIp" inputmode="url" placeholder="IP kamera, mis. 192.168.1.23" autocomplete="off" aria-label="IP kamera">
+                        <label class="visually-hidden" for="camIp">IP atau host kamera ESP32-CAM</label>
+                        <input type="text" id="camIp" inputmode="url" placeholder="IP kamera, mis. 192.168.1.23" autocomplete="off">
                         <button type="button" class="btn primary" id="camGo">Hubungkan</button>
                         <button type="button" class="btn" id="camOff" hidden>Putuskan</button>
                     </div>
                     <p class="field-error" id="camError" role="alert" hidden></p>
-                    <div class="controls" style="justify-content:space-between;align-items:center">
+                    <div class="controls between">
                         <div class="seg" id="segCam" role="group" aria-label="Mode kamera">
                             <button type="button" data-v="stream" aria-pressed="true">Video</button>
                             <button type="button" data-v="foto" aria-pressed="false">Foto berkala</button>
@@ -237,18 +246,18 @@
                         </div>
                     </div>
                     <div class="cam-view" id="camView">
-                        <img id="camImg" alt="Tampilan kamera" hidden>
+                        <img id="camImg" alt="Tampilan kamera ESP32-CAM" hidden>
                         <p class="cam-msg" id="camMsg">Masukkan IP kamera lalu tekan Hubungkan.</p>
                     </div>
-                    <div class="stat-strip" id="camNodeMeta" style="margin-top:10px;margin-bottom:0"></div>
-                    <p class="hint" id="camHint" hidden>Halaman ini dibuka lewat HTTPS, sedangkan kamera memakai HTTP. Browser dapat memblokirnya. Buka halaman lewat http:// atau izinkan konten tidak aman untuk situs ini.</p>
+                    <div class="stat-strip compact-top" id="camNodeMeta"></div>
+                    <p class="hint" id="camHint" hidden>Halaman ini dibuka lewat HTTPS, sedangkan kamera memakai HTTP. Buka lewat http:// atau izinkan konten tidak aman untuk situs ini.</p>
                 </article>
 
                 <article class="card">
                     <div class="card-head">
                         <div>
-                            <h2>Klasifikasi CNN (4 Kelas) &amp; Adapter Model Colab</h2>
-                            <p class="hint">Training CNN dilakukan eksternal di Google Colab. Repository ini menjalankan validasi &amp; inference <code>model_selada_v2.h5</code> dari direktori <code>models/</code> (3 kelas aktif: Siap Panen, Mendekati Panen, Masa Pertumbuhan; kelas Bukan Selada berstatus BELUM TERSEDIA sesuai spesifikasi antarmuka 4 kelas) dengan Lebar Daun (px) sebagai pengukuran pendukung.</p>
+                            <h2>Klasifikasi CNN (4 Kelas)</h2>
+                            <p class="hint">Validasi dan inferensi <code>model_selada_v2.h5</code> dari <code>models/</code> (3 kelas aktif; kelas Bukan Selada berstatus BELUM TERSEDIA) dengan lebar daun sebagai ukuran pendukung.</p>
                         </div>
                         <span class="badge muted" id="cnnBadge">BELUM ADA MODEL</span>
                     </div>
@@ -257,29 +266,30 @@
                     <div class="class-list" id="classList"></div>
                     <p class="hint" id="cnnHint"></p>
 
-                    <div class="ds-upload-box" style="margin-top:12px">
-                        <div class="card-head" style="margin-bottom:8px">
+                    <div class="ds-upload-box spaced-top">
+                        <div class="card-head compact">
                             <div>
-                                <b style="font-size:.86rem">Registrasi &amp; Validasi Paket Model Hasil Google Colab</b>
-                                <p class="hint">Pilih berkas model Colab (<code>model_selada_v2.h5</code>, <code>model.h5</code>, <code>model.keras</code>, atau <code>model.tflite</code> beserta <code>class_names.json</code>, <code>metadata.json</code>, <code>evaluation.json</code>). Jika validasi gagal, model aktif sebelumnya tetap dipertahankan.</p>
+                                <h3 class="sub-heading">Registrasi &amp; Validasi Model Colab</h3>
+                                <p class="hint">Pilih berkas ekspor Colab (<code>.h5</code>/<code>.keras</code>/<code>.tflite</code> beserta <code>class_names.json</code>, <code>metadata.json</code>, <code>evaluation.json</code>). Model aktif tetap aman jika validasi gagal.</p>
                             </div>
                             <div class="controls">
                                 <button type="button" class="btn sm" id="btnCnnReloadModel">Muat dari models/</button>
-                                <button type="button" class="btn primary sm" id="btnCnnValidateModel">Validasi &amp; Aktifkan</button>
+                                <button type="button" class="btn sm" id="btnCnnValidateModel">Validasi &amp; Aktifkan</button>
                             </div>
                         </div>
-                        <input type="file" id="cnnModelFilesInput" accept=".json,.h5,.keras,.tflite,application/json,application/octet-stream" multiple aria-label="Pilih berkas model hasil ekspor Google Colab">
-                        <p class="hint" id="cnnModelMsg" aria-live="polite">Status default: BELUM ADA MODEL di direktori models/ (mendukung model_selada_v2.h5 dengan 3 kelas aktif &amp; 1 kelas informatif BELUM TERSEDIA).</p>
+                        <label class="visually-hidden" for="cnnModelFilesInput">Pilih berkas model hasil ekspor Google Colab</label>
+                        <input type="file" id="cnnModelFilesInput" accept=".json,.h5,.keras,.tflite,application/json,application/octet-stream" multiple>
+                        <p class="hint" id="cnnModelMsg" aria-live="polite">Status default: BELUM ADA MODEL di direktori models/.</p>
                     </div>
                 </article>
             </div>
 
-            <!-- ============ CNN DATASET MANAGER ============ -->
-            <article class="card" id="cnnDatasetCard">
+            <!-- CNN Dataset Manager -->
+            <article class="card">
                 <div class="card-head">
                     <div>
-                        <h2>CNN Dataset Manager (4 Kelas · Siap Ekspor ke Google Colab)</h2>
-                        <p class="hint">Unggah satu atau banyak gambar (JPG, JPEG, PNG, WEBP) dengan label kelas, validasi integritas &amp; duplikasi FNV-1a, penyimpanan file permanen tanpa Base64, dan sinkronisasi metadata ke Firebase RTDB untuk diekspor ke Google Colab.</p>
+                        <h2>CNN Dataset Manager</h2>
+                        <p class="hint">Unggah gambar JPG, PNG, atau WEBP dengan label kelas untuk sinkronisasi metadata dan ekspor paket split ke Google Colab.</p>
                     </div>
                     <div class="controls">
                         <span class="badge info" id="dsTotalBadge">0 Gambar Dataset</span>
@@ -288,28 +298,28 @@
                 </div>
 
                 <div class="stat-strip" id="dsStatBar"></div>
-                <div class="class-list" id="dsClassList" style="margin-bottom:14px"></div>
+                <div class="class-list spaced-bottom" id="dsClassList"></div>
 
                 <div class="ds-upload-box">
                     <div class="form-grid">
-                        <label class="form-field">
+                        <label class="form-field" for="dsLabelSelect">
                             <span>Label Kelas CNN (Wajib)</span>
-                            <select id="dsLabelSelect" aria-label="Pilih label kelas CNN">
+                            <select id="dsLabelSelect">
                                 <option value="masa_pertumbuhan">Masa Pertumbuhan</option>
                                 <option value="mendekati_panen">Mendekati Panen</option>
                                 <option value="siap_panen">Siap Panen</option>
                                 <option value="bukan_selada">Bukan Selada</option>
                             </select>
                         </label>
-                        <label class="form-field">
+                        <label class="form-field" for="dsHstInput">
                             <span>HST (Hari Setelah Tanam, Opsional)</span>
                             <input type="number" id="dsHstInput" min="1" max="120" placeholder="Mis. 14">
                         </label>
-                        <label class="form-field">
+                        <label class="form-field" for="dsNotesInput">
                             <span>Catatan Pengamatan (Opsional)</span>
                             <input type="text" id="dsNotesInput" maxlength="160" placeholder="Mis. pencahayaan pagi, daun sehat">
                         </label>
-                        <label class="form-field">
+                        <label class="form-field" for="dsTokenInput">
                             <span>Token Keamanan API (Bearer Token)</span>
                             <input type="password" id="dsTokenInput" autocomplete="off" placeholder="Token CAPTURE_SHARED_TOKEN">
                         </label>
@@ -318,13 +328,13 @@
                     <div class="dropzone" id="dsDropzone">
                         <input type="file" id="dsFileInput" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple aria-label="Pilih satu atau banyak file gambar">
                         <div class="dropzone-body">
-                            <b>Pilih satu atau banyak gambar (JPG / JPEG / PNG / WEBP)</b>
-                            <small>Maksimal 4.5 MB per file · Minimal 64×64 px · Validasi otomatis magic bytes, file rusak &amp; duplikasi FNV-1a</small>
+                            <b>Pilih atau seret gambar (JPG, PNG, WEBP)</b>
+                            <small>Maks. 4,5 MB per file · Min. 64×64 px · Validasi otomatis duplikasi &amp; format</small>
                         </div>
                     </div>
 
                     <div class="progress" id="dsProgressWrap" hidden>
-                        <div class="progress-bar"><span id="dsProgressBar" style="width:0%"></span></div>
+                        <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Progres unggah dataset"><span id="dsProgressBar"></span></div>
                         <span class="hint" id="dsProgressText">Mengunggah…</span>
                     </div>
 
@@ -334,7 +344,7 @@
                         <span class="hint" id="dsQueueCount">0 file dalam antrean preview</span>
                         <div class="controls">
                             <button type="button" class="btn sm" id="dsBtnClearQueue">Bersihkan Antrean</button>
-                            <button type="button" class="btn primary sm" id="dsBtnUpload">Unggah ke Dataset</button>
+                            <button type="button" class="btn sm" id="dsBtnUpload">Unggah ke Dataset</button>
                         </div>
                     </div>
 
@@ -346,17 +356,20 @@
                 <div class="card-head">
                     <div>
                         <h2>Galeri Dataset CNN &amp; Hasil Capture</h2>
-                        <p class="hint">Kelola dataset CNN (filter kelas, pencarian, pagination, ubah label, dan hapus dengan konfirmasi) serta pantau hasil capture kamera</p>
+                        <p class="hint">Filter, cari, ubah label, atau hapus data citra dataset dan pantau hasil capture kamera.</p>
                     </div>
                 </div>
                 <div class="filter-bar">
-                    <input type="text" id="galSearch" placeholder="Cari nama file, ID, catatan, FNV-1a, tanggal…" aria-label="Cari gambar di galeri">
-                    <select id="galSource" aria-label="Filter sumber gambar">
+                    <label class="visually-hidden" for="galSearch">Cari gambar di galeri</label>
+                    <input type="text" id="galSearch" placeholder="Cari nama file, ID, catatan, FNV-1a, tanggal…">
+                    <label class="visually-hidden" for="galSource">Filter sumber gambar</label>
+                    <select id="galSource">
                         <option value="all">Semua sumber</option>
                         <option value="dataset">Dataset CNN Berlabel</option>
                         <option value="capture">Capture Kamera Otomatis</option>
                     </select>
-                    <select id="galFilter" aria-label="Filter kelas">
+                    <label class="visually-hidden" for="galFilter">Filter kelas</label>
+                    <select id="galFilter">
                         <option value="all">Semua kelas</option>
                         <option value="siap_panen">Siap Panen</option>
                         <option value="mendekati_panen">Mendekati Panen</option>
@@ -376,21 +389,21 @@
             </article>
         </section>
 
-        <!-- ============ PREDIKSI LSTM ============ -->
+        <!-- Prediksi LSTM -->
         <section class="page" id="p-prediksi" hidden>
             <article class="card">
                 <div class="card-head">
                     <div>
                         <h2>Prediksi LSTM 4 Hari ke Depan</h2>
-                        <p class="hint">Berdasarkan histori nyata Lebar Daun harian dan hasil klasifikasi CNN yang valid. Tanpa interpolasi sintetis; prediksi tidak digunakan sebagai data observasi.</p>
+                        <p class="hint">Dihitung dari histori nyata lebar daun harian tanpa interpolasi sintetis; hasil prediksi tidak digabung ke data observasi.</p>
                     </div>
                     <div class="controls">
                         <span class="badge muted" id="fcBadge">Menunggu data</span>
-                        <button type="button" class="btn" id="fcRetrain" disabled>Hitung Ulang</button>
+                        <button type="button" class="btn primary" id="fcRetrain" disabled>Hitung Ulang</button>
                     </div>
                 </div>
                 <div class="progress" id="fcProgressWrap">
-                    <div class="progress-bar"><span id="fcProgress" style="width:0%"></span></div>
+                    <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Progres kelengkapan data harian"><span id="fcProgress"></span></div>
                     <span class="hint" id="fcProgressText"></span>
                 </div>
                 <div class="forecast-grid" id="fcCards"></div>
@@ -400,15 +413,15 @@
             </article>
         </section>
 
-        <!-- ============ AI ASSISTANT (paling bawah / section terakhir) ============ -->
+        <!-- AI Assistant (section terakhir) -->
         <section class="page" id="p-ai" hidden>
             <article class="card">
                 <div class="card-head">
                     <div>
                         <h2>Asisten Agronomi</h2>
-                        <p class="hint">Jawaban berbasis aturan budidaya selada keriting dari data sensor nyata, lebar daun nyata, dan prediksi LSTM</p>
+                        <p class="hint">Jawaban berbasis aturan budidaya selada keriting dari data sensor, lebar daun, dan prediksi LSTM.</p>
                     </div>
-                    <button type="button" class="btn primary" id="aiDiag">Diagnosa sekarang</button>
+                    <button type="button" class="btn" id="aiDiag">Diagnosa sekarang</button>
                 </div>
                 <div class="chips" id="aiChips">
                     <button type="button" class="chip" data-q="Analisis kondisi real-time">Kondisi real-time</button>
@@ -420,7 +433,8 @@
                 </div>
                 <div class="thread" id="aiThread" aria-live="polite"></div>
                 <form class="field-row" id="aiForm" autocomplete="off">
-                    <input type="text" id="aiInput" placeholder="Tanyakan soal kondisi sensor, lebar daun, CNN, atau prediksi LSTM…" aria-label="Pertanyaan">
+                    <label class="visually-hidden" for="aiInput">Pertanyaan agronomi</label>
+                    <input type="text" id="aiInput" placeholder="Tanyakan kondisi sensor, lebar daun, CNN, atau prediksi LSTM…">
                     <button type="submit" class="btn primary">Kirim</button>
                 </form>
             </article>

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-==============================================================================
-VERCEL PYTHON SERVERLESS FUNCTION: /api/kelompok5/dataset
+Vercel Python Serverless Function: /api/kelompok5/dataset
 Project: Monitor Pertumbuhan Selada Keriting (Lactuca sativa L. var. crispa)
 Kelompok 5 - CNN Dataset Manager Backend
 
@@ -18,14 +17,12 @@ Responsibilities:
     (100 B .. 4.5 MB), image corruption & pixel bounds (64x64 .. 4096x4096),
     and FNV-1a duplicate detection. Runs `LettuceCVPipeline` to extract
     supporting measurement `leaf_width_px`, stores binary images in Vercel Blob
-    (or local disk fallback in dev mode) — NEVER Base64 in database — and
+    (or local disk fallback in dev mode), never Base64 in database, and
     saves metadata + label in Firebase RTDB `/kelompok5/cnn_dataset/<id>`.
-    Preserves CNN model inference status as `BELUM_DILATIH` (`cnn_class: None`).
   - PATCH / PUT /api/kelompok5/dataset : Update ground-truth `label` or `notes`
     for an existing dataset record in Firebase RTDB without overwriting other fields.
   - DELETE /api/kelompok5/dataset : Delete a dataset record from Firebase RTDB,
     remove its FNV-1a hash lock, and delete associated binary files from Vercel Blob.
-==============================================================================
 """
 
 import os
@@ -208,9 +205,7 @@ class CNNDatasetService:
 
         return True, 200, None
 
-    # ------------------------------------------------------------------
     # Persistence helpers (Firebase RTDB primary, local JSON fallback)
-    # ------------------------------------------------------------------
     def _load_local_records(self):
         if not os.path.exists(self.local_meta_file):
             return {}
@@ -286,7 +281,13 @@ class CNNDatasetService:
 
         action_mode = str(payload.get("mode") or "reload_dir").strip().lower()
         if action_mode == "reload_dir":
-            target_dir = payload.get("models_dir") or self.cnn_adapter.models_dir
+            allowed_root = os.path.realpath(self.cnn_adapter.models_dir)
+            req_dir = payload.get("models_dir")
+            if req_dir is not None and not isinstance(req_dir, str):
+                return 422, {"ok": False, "error": "Field 'models_dir' harus berupa string"}
+            target_dir = os.path.realpath(req_dir) if req_dir else allowed_root
+            if target_dir != allowed_root and not target_dir.startswith(allowed_root + os.sep):
+                return 422, {"ok": False, "error": "Direktori models_dir di luar batas yang diizinkan"}
             res = self.cnn_adapter.register_model_from_directory(target_dir, persist_to_models_dir=False)
         elif action_mode == "bundle":
             files_raw = payload.get("files")
@@ -605,8 +606,8 @@ class CNNDatasetService:
         try:
             if self.rtdb_store.is_configured():
                 self.rtdb_store._request_json("PUT", f"cnn_dataset/{dataset_id}", payload=existing)
-                fnv1a = existing.get("fnv1a")
-                if fnv1a:
+                fnv1a = str(existing.get("fnv1a") or "").strip().lower()
+                if fnv1a and FNV1A_HEX_REGEX.match(fnv1a):
                     self.rtdb_store._request_json(
                         "PUT",
                         f"cnn_dataset_hashes/{fnv1a}",
@@ -654,10 +655,11 @@ class CNNDatasetService:
             self.blob_storage.delete_blobs([u for u in blob_urls if u and str(u).startswith("http")])
 
         if self.allow_local_fallback:
+            img_root = os.path.realpath(self.local_img_dir)
             for u in blob_urls:
                 if u and str(u).startswith("data/cnn_dataset_images/"):
-                    p = os.path.join(_REPO_ROOT, u)
-                    if os.path.exists(p):
+                    p = os.path.realpath(os.path.join(_REPO_ROOT, u))
+                    if p.startswith(img_root + os.sep) and os.path.exists(p):
                         try:
                             os.remove(p)
                         except Exception:
@@ -666,8 +668,8 @@ class CNNDatasetService:
         try:
             if self.rtdb_store.is_configured():
                 self.rtdb_store._request_json("DELETE", f"cnn_dataset/{clean_id}")
-                fnv1a = existing.get("fnv1a")
-                if fnv1a:
+                fnv1a = str(existing.get("fnv1a") or "").strip().lower()
+                if fnv1a and FNV1A_HEX_REGEX.match(fnv1a):
                     self.rtdb_store._request_json("DELETE", f"cnn_dataset_hashes/{fnv1a}")
             if self.allow_local_fallback:
                 local_map = self._load_local_records()
@@ -710,9 +712,13 @@ class handler(BaseHTTPRequestHandler):
             content_length = int(raw_len)
         except ValueError:
             return None, (400, {"ok": False, "error": "Invalid Content-Length header"})
+        if content_length < 0:
+            return None, (400, {"ok": False, "error": "Invalid negative Content-Length header"})
         if content_length > MAX_PAYLOAD_BYTES:
             return None, (413, {"ok": False, "error": "Payload exceeds 4.5MB limit"})
         data = self.rfile.read(content_length) if content_length > 0 else b""
+        if len(data) != content_length:
+            return None, (400, {"ok": False, "error": "Truncated request body"})
         return data, None
 
     def do_OPTIONS(self):
@@ -722,72 +728,91 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        parsed_url = urllib.parse.urlparse(self.path or "")
-        qs = urllib.parse.parse_qs(parsed_url.query)
-        action = (qs.get("action") or [""])[0].strip().lower()
-        svc = self._get_service()
-        if action == "model_status":
-            reload_flag = (qs.get("reload") or ["0"])[0] == "1"
-            code, res = svc.get_model_status(force_reload=reload_flag)
+        try:
+            parsed_url = urllib.parse.urlparse(self.path or "")
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            action = (qs.get("action") or [""])[0].strip().lower()
+            svc = self._get_service()
+            if action == "model_status":
+                reload_flag = (qs.get("reload") or ["0"])[0] == "1"
+                code, res = svc.get_model_status(force_reload=reload_flag)
+                self._send_json(code, res)
+                return
+            code, res = svc.list_records()
             self._send_json(code, res)
-            return
-        code, res = svc.list_records()
-        self._send_json(code, res)
+        except Exception:
+            self._send_json(500, {"ok": False, "error": "Internal server error in dataset handler"})
 
     def do_POST(self):
-        parsed_url = urllib.parse.urlparse(self.path or "")
-        qs = urllib.parse.parse_qs(parsed_url.query)
-        action = (qs.get("action") or [""])[0].strip().lower()
-        raw_bytes, err = self._read_body_bytes()
-        if err:
-            self._send_json(err[0], err[1])
-            return
-        svc = self._get_service()
-        if action == "register_model":
+        try:
+            parsed_url = urllib.parse.urlparse(self.path or "")
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            action = (qs.get("action") or [""])[0].strip().lower()
+            raw_bytes, err = self._read_body_bytes()
+            if err:
+                self._send_json(err[0], err[1])
+                return
+            svc = self._get_service()
+            if action == "register_model":
+                try:
+                    payload = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
+                except Exception:
+                    self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                    return
+                code, res = svc.register_model(payload, self.headers)
+                self._send_json(code, res)
+                return
+            code, res = svc.upload_image(raw_bytes, self.headers)
+            self._send_json(code, res)
+        except Exception:
+            self._send_json(500, {"ok": False, "error": "Internal server error in dataset handler"})
+
+    def do_PATCH(self):
+        try:
+            raw_bytes, err = self._read_body_bytes()
+            if err:
+                self._send_json(err[0], err[1])
+                return
             try:
                 payload = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
             except Exception:
                 self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
                 return
-            code, res = svc.register_model(payload, self.headers)
+            svc = self._get_service()
+            if isinstance(payload, dict) and payload.get("action") == "register_model":
+                code, res = svc.register_model(payload, self.headers)
+                self._send_json(code, res)
+                return
+            code, res = svc.update_record(payload, self.headers)
             self._send_json(code, res)
-            return
-        code, res = svc.upload_image(raw_bytes, self.headers)
-        self._send_json(code, res)
-
-    def do_PATCH(self):
-        raw_bytes, err = self._read_body_bytes()
-        if err:
-            self._send_json(err[0], err[1])
-            return
-        try:
-            payload = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
         except Exception:
-            self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
-            return
-        svc = self._get_service()
-        if isinstance(payload, dict) and payload.get("action") == "register_model":
-            code, res = svc.register_model(payload, self.headers)
-            self._send_json(code, res)
-            return
-        code, res = svc.update_record(payload, self.headers)
-        self._send_json(code, res)
+            self._send_json(500, {"ok": False, "error": "Internal server error in dataset handler"})
 
     def do_PUT(self):
         self.do_PATCH()
 
     def do_DELETE(self):
-        parsed_url = urllib.parse.urlparse(self.path or "")
-        qs = urllib.parse.parse_qs(parsed_url.query)
-        dataset_id = (qs.get("dataset_id") or [None])[0]
-        if not dataset_id:
-            raw_bytes, _ = self._read_body_bytes()
-            if raw_bytes:
-                try:
-                    body = json.loads(raw_bytes.decode("utf-8"))
+        try:
+            parsed_url = urllib.parse.urlparse(self.path or "")
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            dataset_id = (qs.get("dataset_id") or [None])[0]
+            if not dataset_id:
+                raw_bytes, err = self._read_body_bytes()
+                if err:
+                    self._send_json(err[0], err[1])
+                    return
+                if raw_bytes:
+                    try:
+                        body = json.loads(raw_bytes.decode("utf-8"))
+                    except Exception:
+                        self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                        return
+                    if not isinstance(body, dict):
+                        self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                        return
                     dataset_id = body.get("dataset_id")
-                except Exception:
-                    pass
-        svc = self._get_service()
-        code, res = svc.delete_record(dataset_id, self.headers)
-        self._send_json(code, res)
+            svc = self._get_service()
+            code, res = svc.delete_record(dataset_id, self.headers)
+            self._send_json(code, res)
+        except Exception:
+            self._send_json(500, {"ok": False, "error": "Internal server error in dataset handler"})

@@ -41,18 +41,9 @@
             this._notify();
         }
 
-        addRecord(record) {
-            if (!record || typeof record.t !== 'number') return;
-            this.rows.push(record);
-            if (this.rows.length > MAX_ROWS) this.rows.shift();
-            this._notify();
-        }
-
         getAll() { return this.rows.slice(); }
 
         getLatest() { return this.rows.length ? this.rows[this.rows.length - 1] : null; }
-
-        getRecent(n = 10) { return this.rows.slice(-n); }
 
         /** Baris dalam `sec` detik terakhir, relatif terhadap data terbaru (0 = semua). */
         getWindow(sec) {
@@ -68,19 +59,8 @@
             return 'ok';
         }
 
-        getZone(soil) { return this.zoneOf(soil); }
-
         zoneLabel(z) {
             return z === 'dry' ? 'Kering' : (z === 'wet' ? 'Basah' : 'Optimal');
-        }
-
-        getZoneLabel(z) { return this.zoneLabel(z); }
-
-        getZoneHint(z) {
-            const S = window.ConfigStore ? window.ConfigStore.get() : { dry: 65, wet: 78 };
-            if (z === 'dry') return `Tanah kering (< ${S.dry}%). Pompa otomatis diperintahkan menyala.`;
-            if (z === 'ok') return `Dalam rentang optimal (${S.dry}–${S.wet}%). Pompa siaga.`;
-            return `Tanah basah (> ${S.wet}%). Pompa mati untuk proteksi akar.`;
         }
 
         calculateZoneShare(rows) {

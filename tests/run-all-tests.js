@@ -788,6 +788,92 @@ function rec(dayIdx, width, extra) {
             'hasil { ok:false } dari FC.run wajib diperlakukan sebagai kegagalan');
     });
 
+    await test('keamanan dataset: HTTP 401/403 pada update label & hapus tidak boleh fallback atau memutasi state', async () => {
+        const s = makeSandbox();
+        let rtdbCalled = false;
+        s.win.fetch = async (url) => {
+            if (url.includes('firebasedatabase.app')) {
+                rtdbCalled = true;
+                return { ok: true, status: 200, json: async () => ({}) };
+            }
+            return { ok: false, status: 403, json: async () => ({ ok: false, error: 'Token tidak valid' }) };
+        };
+        s.load('js/firebase-config.js');
+        s.load('js/dataset.js');
+        s.load('js/growth.js');
+        const G = s.win.GrowthStore;
+        G.ingestDatasetFromRTDB({
+            ds_auth_1: { dataset_id: 'ds_auth_1', label: 'siap_panen', created_at: 1790000000000, updated_at: 1790000000000 }
+        });
+
+        const up = await G.updateDatasetLabel('ds_auth_1', 'masa_pertumbuhan');
+        eq(up.ok, false, 'PATCH 403 harus gagal');
+        eq(up.status, 403);
+        eq(G.datasetMap.ds_auth_1.label, 'siap_panen', 'label lokal tidak boleh berubah saat 403');
+
+        const del = await G.deleteDatasetRecord('ds_auth_1');
+        eq(del.ok, false, 'DELETE 403 harus gagal');
+        eq(del.status, 403);
+        assert(Boolean(G.datasetMap.ds_auth_1), 'rekaman lokal tidak boleh terhapus saat 403');
+        eq(rtdbCalled, false, 'tidak boleh jatuh ke RTDB langsung saat backend menolak 403');
+
+        // HTTP 503 dengan pesan error eksplisit (server auth belum dikonfigurasi) juga wajib ditolak
+        s.win.fetch = async (url) => {
+            if (url.includes('firebasedatabase.app')) {
+                rtdbCalled = true;
+                return { ok: true, status: 200, json: async () => ({}) };
+            }
+            return { ok: false, status: 503, json: async () => ({ ok: false, error: 'Server authentication not configured' }) };
+        };
+        const del503 = await G.deleteDatasetRecord('ds_auth_1');
+        eq(del503.ok, false, 'DELETE 503 dengan error server eksplisit harus gagal');
+        eq(rtdbCalled, false, '503 dengan error eksplisit tidak boleh fallback ke RTDB');
+
+        // DELETE API sukses (200 OK) wajib langsung selesai tanpa request DELETE RTDB ganda
+        s.win.fetch = async (url) => {
+            if (url.includes('firebasedatabase.app')) {
+                rtdbCalled = true;
+                return { ok: true, status: 200, json: async () => ({}) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true, deleted_id: 'ds_auth_1' }) };
+        };
+        const delOk = await G.deleteDatasetRecord('ds_auth_1');
+        eq(delOk.ok, true);
+        eq(rtdbCalled, false, 'DELETE 200 OK dari API tidak boleh memicu DELETE RTDB ganda');
+    });
+
+    await test('AI Assistant memakai ambang tanah dinamis dari ConfigStore', async () => {
+        const s = makeSandbox();
+        s.load('js/firebase-config.js');
+        s.load('js/growth.js');
+        s.load('js/ai-assistant.js');
+        const S = s.win.ConfigStore.get();
+        S.dry = 50;
+        S.wet = 70;
+        const d1 = s.win.AIAssistant.diagnose({ tanah: 55, udara: 70, suhu: 21 });
+        eq(d1.issues.length, 0, '55% harus optimal ketika ambang dry=50 wet=70');
+        const d2 = s.win.AIAssistant.diagnose({ tanah: 75, udara: 70, suhu: 21 });
+        eq(d2.issues.length, 1, '75% harus terdeteksi basah ketika ambang wet=70');
+        const ans = await s.win.AIAssistant.query('Standar kelembapan tanah', { sensor: { tanah: 60, udara: 70, suhu: 21 } });
+        assert(ans.includes('50–70%'), 'jawaban AI harus memuat rentang konfigurasi 50–70%: ' + ans);
+    });
+
+    await test('kepatuhan UI/UX & aksesibilitas: bebas em dash, color-scheme dark, target 44px, reduced-motion, forced-colors', () => {
+        const css = read('css/app.css');
+        const aiJs = read('js/ai-assistant.js');
+        assert(!html.includes('—'), 'index.html tidak boleh mengandung em dash');
+        assert(!appJs.includes('—'), 'js/app.js tidak boleh mengandung em dash');
+        assert(!aiJs.includes('—'), 'js/ai-assistant.js tidak boleh mengandung em dash');
+        assert(html.includes('<meta name="color-scheme" content="dark">'), 'meta color-scheme harus dark');
+        assert(html.includes('class="skip-link visually-hidden"'), 'harus ada skip link');
+        assert(html.includes('<th scope="col">'), 'header tabel wajib memakai scope="col"');
+        assert(css.includes('color-scheme: dark;'), 'CSS :root wajib menyetel color-scheme: dark');
+        assert(css.includes('--line-strong:'), 'CSS wajib menyediakan border kontras --line-strong');
+        assert(css.includes('min-height: 44px;'), 'target sentuh kontrol wajib >= 44px');
+        assert(css.includes('@media (prefers-reduced-motion: reduce)'), 'CSS wajib menghormati prefers-reduced-motion');
+        assert(css.includes('@media (forced-colors: active)'), 'CSS wajib mendukung forced-colors');
+    });
+
     console.log(`\n${pass} lulus, ${fail} gagal\n`);
     process.exit(fail ? 1 : 0);
 })();

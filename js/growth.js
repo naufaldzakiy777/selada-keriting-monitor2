@@ -254,13 +254,16 @@
     function decodePortableTfliteWeights(binBytes) {
         const b = toUint8(binBytes);
         if (!b || b.length < 32) return null;
+        // Scan at most the trailing 64 KB so multi-megabyte .h5 binaries never stall the main thread.
+        const maxScan = 65536;
+        const slice = b.length > maxScan ? b.subarray(b.length - maxScan) : b;
         const marker = '__SELADA_PORTABLE_WEIGHTS_JSON__:';
         let text = '';
         try {
             if (typeof TextDecoder !== 'undefined') {
-                text = new TextDecoder('utf-8', { fatal: false }).decode(b);
+                text = new TextDecoder('utf-8', { fatal: false }).decode(slice);
             } else {
-                for (let i = 0; i < b.length; i++) text += String.fromCharCode(b[i]);
+                for (let i = 0; i < slice.length; i++) text += String.fromCharCode(slice[i]);
             }
         } catch {
             return null;
@@ -637,13 +640,6 @@
             };
         }
 
-        clearActiveModel() {
-            this.activeModel = null;
-            this.lastModelError = null;
-            this._rebuildAndNotify(true);
-            return this.getModelStatus();
-        }
-
         /**
          * Jalankan inferensi melalui adapter terpisah.
          * Jika belum ada model aktif, mengembalikan status jujur `BELUM ADA MODEL`
@@ -726,25 +722,26 @@
             };
         }
 
-        async loadModelFromModelsDir(fetchImpl) {
+        async loadModelFromModelsDir(fetchImpl, opts = {}) {
             const fetchFn = fetchImpl || (typeof fetch === 'function' ? fetch : null);
             if (!fetchFn) return this.getModelStatus();
-            try {
-                // 1. Cek endpoint backend model_status bila tersedia
-                const apiResp = await fetchFn(`${DATASET_API_URL}?action=model_status`, { cache: 'no-store' });
-                if (apiResp && apiResp.ok) {
-                    const apiData = await apiResp.json();
-                    if (apiData && apiData.ok && apiData.model && apiData.model.available) {
-                        this.activeModel = Object.assign({}, apiData.model, {
-                            status: apiData.model.cnn_status || (apiData.model.is_test_model ? 'MODEL PENGUJIAN' : 'AKTIF')
-                        });
-                        this.lastModelError = null;
-                        this._rebuildAndNotify(true);
-                        return this.getModelStatus();
+            if (!opts.skipApiStatus) {
+                try {
+                    const apiResp = await fetchFn(`${DATASET_API_URL}?action=model_status`, { cache: 'no-store' });
+                    if (apiResp && apiResp.ok) {
+                        const apiData = await apiResp.json();
+                        if (apiData && apiData.ok && apiData.model && apiData.model.available) {
+                            this.activeModel = Object.assign({}, apiData.model, {
+                                status: apiData.model.cnn_status || (apiData.model.is_test_model ? 'MODEL PENGUJIAN' : 'AKTIF')
+                            });
+                            this.lastModelError = null;
+                            this._rebuildAndNotify(true);
+                            return this.getModelStatus();
+                        }
                     }
+                } catch {
+                    // Lanjutkan pengecekan direktori models/ statis
                 }
-            } catch {
-                // Lanjutkan pengecekan direktori models/ statis
             }
 
             try {
@@ -763,7 +760,7 @@
                 const evaluation = await evalResp.json();
                 const fmt = String((metadata && metadata.format) || 'h5').toLowerCase();
                 const binName = String((metadata && (metadata.model_file || metadata.binary_file)) || (fmt === 'tflite' ? 'model.tflite' : (fmt === 'keras' ? 'model.keras' : 'model_selada_v2.h5')));
-                const binResp = await fetchFn('models/' + binName, { cache: 'no-store' });
+                const binResp = await fetchFn('models/' + binName, { cache: 'default' });
                 if (!binResp || !binResp.ok) {
                     this.lastModelError = `File biner models/${binName} tidak ditemukan`;
                     return this.getModelStatus();
@@ -1017,25 +1014,14 @@
                 console.warn('[GrowthStore] gagal memuat ' + DATA_URL + ':', err);
             }
 
-            // Muat dataset CNN lokal bila ada (mode dev)
-            try {
-                const dsResp = await fetch(DATASET_LOCAL_URL, { cache: 'no-store' });
-                if (dsResp && dsResp.ok) {
-                    const dsData = await dsResp.json();
-                    if (dsData && typeof dsData === 'object') {
-                        this.ingestDatasetFromRTDB(dsData);
-                    }
-                }
-            } catch {
-                // Abaikan bila file lokal belum ada
-            }
-
-            // Muat dataset dari API /api/kelompok5/dataset bila tersedia
+            // Prioritaskan API /api/kelompok5/dataset lebih dulu agar mode receiver/Vercel bebas 404 file lokal
+            let apiDatasetLoaded = false;
             try {
                 const apiResp = await fetch(DATASET_API_URL, { cache: 'no-store' });
                 if (apiResp && apiResp.ok) {
                     const apiJson = await apiResp.json();
                     if (apiJson && apiJson.ok) {
+                        apiDatasetLoaded = true;
                         if (Array.isArray(apiJson.records)) {
                             this.ingestDatasetFromRTDB(apiJson.records);
                         }
@@ -1051,9 +1037,20 @@
                 // Abaikan bila berjalan pada static server murni
             }
 
-            // Cek berkas model hasil ekspor Google Colab pada direktori models/ bila belum aktif
-            if (!this.activeModel) {
-                await this.loadModelFromModelsDir();
+            // Fallback dataset lokal sekali per sesi hanya jika endpoint API tidak tersedia
+            if (!apiDatasetLoaded && !this._localDatasetFallbackTried) {
+                this._localDatasetFallbackTried = true;
+                try {
+                    const dsResp = await fetch(DATASET_LOCAL_URL, { cache: 'no-store' });
+                    if (dsResp && dsResp.ok) {
+                        const dsData = await dsResp.json();
+                        if (dsData && typeof dsData === 'object') {
+                            this.ingestDatasetFromRTDB(dsData);
+                        }
+                    }
+                } catch {
+                    // Abaikan bila file lokal belum ada
+                }
             }
 
             // Sinkronisasi tambahan dari Firebase RTDB /kelompok5/growth_metadata.json & /kelompok5/cnn_dataset.json
@@ -1084,6 +1081,12 @@
             }
 
             this._rebuildAndNotify();
+
+            // Jalankan pengecekan direktori models/ sekali per sesi setelah hidrasi RTDB agar tidak memblokir render awal
+            if (!this.activeModel && !this._staticModelsChecked) {
+                this._staticModelsChecked = true;
+                await this.loadModelFromModelsDir(null, { skipApiStatus: true });
+            }
         }
 
         start() {
@@ -1207,9 +1210,7 @@
             });
         }
 
-        // ======================================================================
-        // CNN DATASET MANAGER (4 Kelas, Tanpa Base64, Persistensi RTDB + Blob)
-        // ======================================================================
+        // CNN Dataset Manager (4 kelas, tanpa Base64, persistensi RTDB + Blob)
         datasetRecords() {
             return Object.values(this.datasetMap || {}).sort((a, b) => b.created_at - a.created_at);
         }
@@ -1498,7 +1499,12 @@
                                 ? data.error
                                 : `Server tidak mengembalikan rekaman dataset (HTTP ${resp.status})`
                         };
-                    } else if (resp.status === 401 || resp.status === 403 || resp.status === 409 || resp.status === 413 || resp.status === 422) {
+                    } else if (
+                        resp.status === 400 || resp.status === 401 || resp.status === 403 ||
+                        resp.status === 405 || resp.status === 409 || resp.status === 411 ||
+                        resp.status === 413 || resp.status === 422 ||
+                        (resp.status >= 500 && data && typeof data.error === 'string' && data.error.trim())
+                    ) {
                         return {
                             ok: false,
                             status: resp.status,
@@ -1666,8 +1672,11 @@
                         headers,
                         body: JSON.stringify({ dataset_id: cleanId, label: labelKey, notes: updatedNotes })
                     });
+                    let data = null;
+                    if (resp) {
+                        try { data = await resp.json(); } catch { data = null; }
+                    }
                     if (resp && resp.ok) {
-                        const data = await resp.json();
                         if (data && data.ok && data.record) {
                             const norm = this.normalizeDatasetRecord(data.record);
                             if (norm) {
@@ -1677,6 +1686,21 @@
                                 return { ok: true, record: norm };
                             }
                         }
+                        return {
+                            ok: false,
+                            status: resp.status,
+                            error: (data && data.error) ? data.error : `Server menolak pembaruan label (HTTP ${resp.status})`
+                        };
+                    } else if (resp && (
+                        resp.status === 400 || resp.status === 401 || resp.status === 403 ||
+                        resp.status === 404 || resp.status === 405 || resp.status === 411 || resp.status === 422 ||
+                        (resp.status >= 500 && data && typeof data.error === 'string' && data.error.trim())
+                    )) {
+                        return {
+                            ok: false,
+                            status: resp.status,
+                            error: (data && data.error) ? data.error : `Server menolak pembaruan label (HTTP ${resp.status})`
+                        };
                     }
                 } catch {
                     // Lanjutkan ke sinkronisasi RTDB & cache lokal
@@ -1730,10 +1754,35 @@
                         headers.Authorization = 'Bearer ' + token;
                         headers['X-Capture-Token'] = token;
                     }
-                    await fetchFn(`${opts.endpoint || DATASET_API_URL}?dataset_id=${encodeURIComponent(cleanId)}`, {
+                    const resp = await fetchFn(`${opts.endpoint || DATASET_API_URL}?dataset_id=${encodeURIComponent(cleanId)}`, {
                         method: 'DELETE',
                         headers
                     });
+                    let data = null;
+                    if (resp) {
+                        try { data = await resp.json(); } catch { data = null; }
+                    }
+                    if (resp && (
+                        resp.status === 400 || resp.status === 401 || resp.status === 403 ||
+                        resp.status === 404 || resp.status === 405 || resp.status === 411 || resp.status === 422 ||
+                        (resp.status >= 500 && data && typeof data.error === 'string' && data.error.trim())
+                    )) {
+                        return {
+                            ok: false,
+                            status: resp.status,
+                            error: (data && data.error) ? data.error : `Server menolak penghapusan (HTTP ${resp.status})`
+                        };
+                    }
+                    if (resp && resp.ok) {
+                        if (data && data.ok === false) {
+                            return { ok: false, status: resp.status, error: data.error || 'Server menolak penghapusan' };
+                        }
+                        // Backend sudah menghapus dari RTDB dan Blob; hindari permintaan DELETE RTDB ganda.
+                        delete this.datasetMap[cleanId];
+                        this.saveDatasetCache();
+                        this._rebuildAndNotify(true);
+                        return { ok: true, deletedId: cleanId };
+                    }
                 } catch {
                     // Lanjutkan penghapusan di RTDB & cache
                 }

@@ -134,7 +134,6 @@
 
     window.Forecast = {
         MIN_DAYS: MIN_DAYS,
-        WINDOW: WINDOW,
         HORIZON: HORIZON,
         run: run,
         validateRealDaily: validateRealDaily

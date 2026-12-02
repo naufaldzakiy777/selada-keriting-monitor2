@@ -30,18 +30,14 @@
     let teleWindow = 0;
     let lastForecast = null;
 
-    // ======================================================================
     // Format waktu (WIB)
-    // ======================================================================
     const TZ = 'Asia/Jakarta';
     const fmtClock = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: TZ });
     const fmtHM = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ });
     const fmtDay = t => new Date(t).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', timeZone: TZ });
     const fmtDayTime = t => fmtDay(t) + ' ' + fmtHM(t);
 
-    // ======================================================================
-    // Util UI
-    // ======================================================================
+    // Utilitas UI
     function setBadge(el, text, tone) {
         if (!el) return;
         el.textContent = text;
@@ -86,10 +82,7 @@
         return out;
     }
 
-    // ======================================================================
-    // Grafik SVG
-    // cfg: { series:[{label,color,pts:[[x,y]],dash,step}], yMin,yMax,yTicks,xFmt,yFmt,empty,readout,defaultReadout }
-    // ======================================================================
+    // Grafik SVG: { series:[{label,color,pts:[[x,y]],dash,step}], yMin,yMax,yTicks,xFmt,yFmt,empty,readout,defaultReadout }
     function drawChart(host, cfg) {
         host.textContent = '';
         const all = [];
@@ -182,6 +175,7 @@
         };
         const onMove = ev => {
             const r = svgEl.getBoundingClientRect();
+            if (!r || !r.width) return;
             const px = ((ev.clientX - r.left) / r.width) * W;
             const xv = x0 + ((px - pad.l) / iw) * (x1 - x0);
             const parts = [];
@@ -192,6 +186,7 @@
                 if (cx === null) cx = X(p[0]);
                 parts.push(`${s.label}: ${yFmt(p[1])}${cfg.unit || ''} (${xFmt(p[0])})`);
             });
+            if (cx === null || !Number.isFinite(cx)) return;
             cross.setAttribute('x1', cx);
             cross.setAttribute('x2', cx);
             cross.setAttribute('visibility', 'visible');
@@ -206,9 +201,7 @@
         hit.addEventListener('pointerleave', onLeave);
     }
 
-    // ======================================================================
     // Status koneksi
-    // ======================================================================
     const CONN = {
         connecting: ['Menghubungkan…', 'muted'],
         connected: ['Live', 'ok'],
@@ -226,15 +219,13 @@
         el.title = msg || '';
     }
 
-    // ======================================================================
     // Dashboard
-    // ======================================================================
     function renderKPIs() {
         const r = DS.getLatest();
         const has = !!r;
-        $('#vSoil').textContent = has ? r.tanah : '—';
-        $('#vTemp').textContent = has ? r.suhu.toFixed(1) : '—';
-        $('#vAir').textContent = has ? r.udara : '—';
+        $('#vSoil').textContent = has ? r.tanah : '--';
+        $('#vTemp').textContent = has ? r.suhu.toFixed(1) : '--';
+        $('#vAir').textContent = has ? r.udara : '--';
 
         if (has) {
             const z = DS.zoneOf(r.tanah);
@@ -251,7 +242,7 @@
                 pump.textContent = r.relayActual ? 'ON' : 'OFF';
                 setBadge($('#bPump'), r.relayActual ? 'Irigasi aktif' : 'Siaga', r.relayActual ? 'info' : 'ok');
             } else {
-                pump.textContent = '—';
+                pump.textContent = '--';
                 setBadge($('#bPump'), 'Tanpa feedback', 'muted');
             }
         } else {
@@ -259,7 +250,7 @@
             setBadge($('#bTemp'), 'NO DATA', 'muted');
             setBadge($('#bAir'), 'NO DATA', 'muted');
             setBadge($('#bPump'), 'NO DATA', 'muted');
-            $('#vPump').textContent = '—';
+            $('#vPump').textContent = '--';
         }
 
         const leaf = GS.latest();
@@ -272,11 +263,11 @@
             const verTxt = leaf.modelVersion ? ` · ${leaf.modelVersion}` : '';
             $('#sLeaf').textContent = (leaf.hst ? `HST ke-${leaf.hst} · ` : '') + fmtDayTime(leaf.t) + verTxt;
         } else if (leaf && leaf.cls === 'bukan_selada') {
-            $('#vLeaf').textContent = '—';
+            $('#vLeaf').textContent = '--';
             setBadge($('#bLeaf'), 'Bukan Selada · BELUM TERSEDIA', 'muted');
             $('#sLeaf').textContent = fmtDayTime(leaf.t);
         } else {
-            $('#vLeaf').textContent = '—';
+            $('#vLeaf').textContent = '--';
             setBadge($('#bLeaf'), 'NO DATA', 'muted');
             $('#sLeaf').textContent = 'Belum ada citra valid';
         }
@@ -302,7 +293,7 @@
                 ['Sampel', String(rawPts.length)],
                 ['Siklus ON', onCnt + ' sampel'],
                 ['Siklus OFF', offCnt + ' sampel'],
-                ['Status Terakhir', lastRaw ? (lastRaw[1] >= 0.5 ? 'ON' : 'OFF') : '—']
+                ['Status Terakhir', lastRaw ? (lastRaw[1] >= 0.5 ? 'ON' : 'OFF') : '--']
             ]);
         } else {
             let min = Infinity, max = -Infinity, sum = 0;
@@ -315,9 +306,9 @@
             const fmtNum = v => (Math.round(v * 10) / 10) + m.unit;
             renderStatBar($('#teleStatBar'), [
                 ['Sampel', String(rawPts.length)],
-                ['Minimum', rawPts.length ? fmtNum(min) : '—'],
-                ['Rata-rata', avg !== null ? fmtNum(avg) : '—'],
-                ['Maksimum', rawPts.length ? fmtNum(max) : '—']
+                ['Minimum', rawPts.length ? fmtNum(min) : '--'],
+                ['Rata-rata', avg !== null ? fmtNum(avg) : '--'],
+                ['Maksimum', rawPts.length ? fmtNum(max) : '--']
             ]);
         }
         const pts = downsample(rawPts, 500);
@@ -341,9 +332,9 @@
         const st = GS.widthStats();
         renderStatBar($('#leafStatBar'), [
             ['Citra Valid', String(st.count)],
-            ['Rata-rata', st.avg !== null ? st.avg.toFixed(1) + ' px' : '—'],
-            ['Minimum', st.min !== null ? st.min.toFixed(1) + ' px' : '—'],
-            ['Maksimum', st.max !== null ? st.max.toFixed(1) + ' px' : '—']
+            ['Rata-rata', st.avg !== null ? st.avg.toFixed(1) + ' px' : '--'],
+            ['Minimum', st.min !== null ? st.min.toFixed(1) + ' px' : '--'],
+            ['Maksimum', st.max !== null ? st.max.toFixed(1) + ' px' : '--']
         ]);
         const pts = downsample(GS.lettuceRecords().map(r => [r.t, r.width]), 500);
         const last = pts.length ? pts[pts.length - 1] : null;
@@ -386,10 +377,11 @@
         }
         q.rows.forEach(r => {
             const tr = document.createElement('tr');
-            const relay = typeof r.relayActual === 'boolean' ? (r.relayActual ? 'ON' : 'OFF') : '—';
+            const relay = typeof r.relayActual === 'boolean' ? (r.relayActual ? 'ON' : 'OFF') : '--';
             const timeLbl = r.samples ? `${fmtDayTime(r.t)} (${r.samples}x)` : fmtClock(r.t);
-            [timeLbl, r.tanah + '%', r.udara + '%', r.suhu.toFixed(1) + '°C', DS.zoneLabel(DS.zoneOf(r.tanah)), relay].forEach(v => {
+            [timeLbl, r.tanah + '%', r.udara + '%', r.suhu.toFixed(1) + '°C', DS.zoneLabel(DS.zoneOf(r.tanah)), relay].forEach((v, idx) => {
                 const td = document.createElement('td');
+                if (idx === 4) td.className = 'cell-text';
                 td.textContent = v;
                 tr.appendChild(td);
             });
@@ -469,21 +461,61 @@
         });
 
         // Pengelolaan Konfigurasi Sistem & Koneksi Firebase RTDB (Non-Destruktif)
+        const cfgFieldIds = ['#cfgFirebase', '#cfgPoll', '#cfgOffline', '#cfgDry', '#cfgWet'];
+        const setFieldInvalid = (el, invalid) => {
+            if (!el) return;
+            el.classList.toggle('is-invalid', Boolean(invalid));
+            if (invalid) {
+                el.setAttribute('aria-invalid', 'true');
+                el.setAttribute('aria-describedby', 'cfgStatus');
+            } else {
+                el.removeAttribute('aria-invalid');
+                el.removeAttribute('aria-describedby');
+            }
+        };
+        const clearCfgInvalid = () => cfgFieldIds.forEach(sel => setFieldInvalid($(sel), false));
+        cfgFieldIds.forEach(sel => {
+            const el = $(sel);
+            if (el) el.addEventListener('input', () => setFieldInvalid(el, false));
+        });
+
         syncConfigForm();
         if ($('#btnCfgSave')) {
             $('#btnCfgSave').addEventListener('click', () => {
+                clearCfgInvalid();
                 const rawUrl = ($('#cfgFirebase').value || '').trim();
                 if (!Sec.isValidFirebaseUrl(rawUrl)) {
-                    $('#cfgFirebase').classList.add('is-invalid');
+                    setFieldInvalid($('#cfgFirebase'), true);
                     $('#cfgStatus').textContent = 'URL Firebase tidak valid. Harus memakai https:// dan domain .firebaseio.com atau .firebasedatabase.app.';
                     return;
                 }
-                $('#cfgFirebase').classList.remove('is-invalid');
-                const poll = Sec.validateNumber($('#cfgPoll').value, 1000, 60000, 2000);
-                const off = Sec.validateNumber($('#cfgOffline').value, 5, 300, 15);
-                const dry = Sec.validateNumber($('#cfgDry').value, 10, 90, 65);
-                const wet = Sec.validateNumber($('#cfgWet').value, 15, 98, 78);
+                const poll = Sec.validateNumber($('#cfgPoll').value, 1000, 60000, null);
+                if (poll === null) {
+                    setFieldInvalid($('#cfgPoll'), true);
+                    $('#cfgStatus').textContent = 'Interval polling harus berada di antara 1000 hingga 60000 ms.';
+                    return;
+                }
+                const off = Sec.validateNumber($('#cfgOffline').value, 5, 300, null);
+                if (off === null) {
+                    setFieldInvalid($('#cfgOffline'), true);
+                    $('#cfgStatus').textContent = 'Batas offline ESP32 harus berada di antara 5 hingga 300 detik.';
+                    return;
+                }
+                const dry = Sec.validateNumber($('#cfgDry').value, 10, 90, null);
+                if (dry === null) {
+                    setFieldInvalid($('#cfgDry'), true);
+                    $('#cfgStatus').textContent = 'Batas kering pompa ON harus berada di antara 10% hingga 90%.';
+                    return;
+                }
+                const wet = Sec.validateNumber($('#cfgWet').value, 15, 98, null);
+                if (wet === null) {
+                    setFieldInvalid($('#cfgWet'), true);
+                    $('#cfgStatus').textContent = 'Batas basah pompa OFF harus berada di antara 15% hingga 98%.';
+                    return;
+                }
                 if (dry >= wet) {
+                    setFieldInvalid($('#cfgDry'), true);
+                    setFieldInvalid($('#cfgWet'), true);
                     $('#cfgStatus').textContent = 'Batas Kering (%) harus lebih kecil daripada Batas Basah (%).';
                     return;
                 }
@@ -528,6 +560,7 @@
         }
         if ($('#btnCfgReset')) {
             $('#btnCfgReset').addEventListener('click', () => {
+                clearCfgInvalid();
                 Cfg.reset();
                 syncConfigForm();
                 FB.restart();
@@ -539,9 +572,7 @@
         }
     }
 
-    // ======================================================================
     // Kamera & CNN + CNN Dataset Manager
-    // ======================================================================
     const cam = { running: false, mode: 'stream', timer: null, statusTimer: null, node: null };
     let dsQueue = [];
     let dsUploading = false;
@@ -551,21 +582,23 @@
         const n = cam.node;
         renderStatBar($('#camNodeMeta'), [
             ['Status Node', n ? (n.reachable ? 'ONLINE' : 'OFFLINE') : 'Belum terhubung'],
-            ['Sinyal Wi-Fi', n && n.rssi !== null ? n.rssi + ' dBm' : '—'],
-            ['Slot Terakhir', n && n.lastSlot ? n.lastSlot : '—'],
-            ['Foto Terunggah', n && n.uploaded !== null ? String(n.uploaded) : '—']
+            ['Sinyal Wi-Fi', n && n.rssi !== null ? n.rssi + ' dBm' : '--'],
+            ['Slot Terakhir', n && n.lastSlot ? n.lastSlot : '--'],
+            ['Foto Terunggah', n && n.uploaded !== null ? String(n.uploaded) : '--']
         ]);
     }
 
     async function pollCamNodeStatus(host) {
-        if (!host || location.protocol === 'https:') return;
+        if (!host || location.protocol === 'https:' || !cam.running) return;
         try {
             const ctrl = new AbortController();
             const tid = setTimeout(() => ctrl.abort(), 3500);
             const resp = await fetch(`http://${host}/status?t=${Date.now()}`, { signal: ctrl.signal });
             clearTimeout(tid);
+            if (!cam.running) return;
             if (resp && resp.ok) {
                 const d = await resp.json();
+                if (!cam.running) return;
                 cam.node = {
                     reachable: true,
                     rssi: Number.isFinite(Number(d.rssi)) ? Number(d.rssi) : null,
@@ -576,6 +609,7 @@
                 cam.node = { reachable: false, rssi: null, lastSlot: '', uploaded: null };
             }
         } catch {
+            if (!cam.running) return;
             cam.node = { reachable: false, rssi: null, lastSlot: '', uploaded: null };
         }
         renderCamNodeMeta();
@@ -594,7 +628,16 @@
             errEl.textContent = msg || '';
             errEl.hidden = !msg;
         }
-        if (ipEl) ipEl.classList.toggle('is-invalid', Boolean(msg));
+        if (ipEl) {
+            ipEl.classList.toggle('is-invalid', Boolean(msg));
+            if (msg) {
+                ipEl.setAttribute('aria-invalid', 'true');
+                ipEl.setAttribute('aria-describedby', 'camError');
+            } else {
+                ipEl.removeAttribute('aria-invalid');
+                ipEl.removeAttribute('aria-describedby');
+            }
+        }
     }
 
     function camStop(msg) {
@@ -686,22 +729,16 @@
 
         renderStatBar($('#cnnSupportMeta'), [
             ['Citra Valid', String(total)],
-            ['Rata-rata Lebar Daun', st.avg !== null ? st.avg.toFixed(1) + ' px' : '—'],
-            ['Rentang Lebar Daun', st.min !== null ? st.min.toFixed(1) + '–' + st.max.toFixed(1) + ' px' : '—'],
+            ['Rata-rata Lebar Daun', st.avg !== null ? st.avg.toFixed(1) + ' px' : '--'],
+            ['Rentang Lebar Daun', st.min !== null ? st.min.toFixed(1) + '–' + st.max.toFixed(1) + ' px' : '--'],
             ['Status Model', statusLabel]
         ]);
 
         if ($('#cnnModelMeta')) {
-            const verArch = hasModel
-                ? `${modelSt.model_version} · ${modelSt.architecture} (${modelSt.format.toUpperCase()})`
-                : '— (Belum dipasang)';
             const shapePrep = hasModel && modelSt.input_shape && modelSt.preprocessing
                 ? `${modelSt.input_shape.join('×')} · ${modelSt.preprocessing.color_mode} · ${modelSt.preprocessing.normalization}`
-                : '—';
-            const evalTxt = hasModel && modelSt.evaluation
-                ? `Akurasi ${(modelSt.evaluation.accuracy * 100).toFixed(1)}% · F1 ${(modelSt.evaluation.f1_macro * 100).toFixed(1)}%`
-                : '—';
-            let lastInferTxt = '—';
+                : '--';
+            let lastInferTxt = '--';
             if (latestRec && latestRec.cls && CLASSES[latestRec.cls] && latestRec.cls !== 'bukan_selada') {
                 const cPct = latestRec.conf !== null && Number.isFinite(latestRec.conf) ? ` (${(latestRec.conf * 100).toFixed(1)}%)` : '';
                 const cTime = latestRec.classifiedAt ? fmtDayTime(latestRec.classifiedAt) : fmtDayTime(latestRec.t);
@@ -734,17 +771,13 @@
             top.className = 'class-top';
 
             const nameWrap = document.createElement('span');
-            nameWrap.style.display = 'inline-flex';
-            nameWrap.style.alignItems = 'center';
-            nameWrap.style.gap = '6px';
+            nameWrap.className = 'class-name-wrap';
             const name = document.createElement('span');
             name.textContent = lbl;
             nameWrap.appendChild(name);
 
             const badge = document.createElement('span');
-            badge.className = 'badge ' + (isActive ? (tone === 'ok' ? 'ok' : (tone === 'warn' ? 'warn' : 'info')) : 'muted');
-            badge.style.fontSize = '0.66rem';
-            badge.style.padding = '1px 5px';
+            badge.className = 'badge micro ' + (isActive ? (tone === 'ok' ? 'ok' : (tone === 'warn' ? 'warn' : 'info')) : 'muted');
             badge.textContent = isActive ? 'AKTIF' : 'BELUM TERSEDIA';
             nameWrap.appendChild(badge);
 
@@ -752,10 +785,8 @@
             if (isActive) {
                 val.textContent = `${count} (${pct}%)${widthInfo}`;
             } else {
-                val.textContent = 'Elemen UI informatif (belum tersedia pada model_selada_v2.h5)';
-                val.style.color = 'var(--muted)';
-                val.style.fontWeight = '400';
-                val.style.fontSize = '.78rem';
+                val.textContent = 'Informatif (belum tersedia di model_selada_v2.h5)';
+                val.className = 'class-unavail-note';
             }
 
             top.appendChild(nameWrap);
@@ -765,7 +796,6 @@
             const fill = document.createElement('span');
             fill.className = isActive ? (tone === 'ok' ? '' : tone) : 'muted';
             fill.style.width = pct + '%';
-            if (!isActive) fill.style.opacity = '0';
             bar.appendChild(fill);
             row.appendChild(top);
             row.appendChild(bar);
@@ -808,18 +838,14 @@
             top.className = 'class-top';
 
             const nameWrap = document.createElement('span');
-            nameWrap.style.display = 'inline-flex';
-            nameWrap.style.alignItems = 'center';
-            nameWrap.style.gap = '6px';
+            nameWrap.className = 'class-name-wrap';
             const name = document.createElement('span');
             name.textContent = c.label;
             nameWrap.appendChild(name);
 
             if (isInactiveInModel) {
                 const noteBadge = document.createElement('span');
-                noteBadge.className = 'badge muted';
-                noteBadge.style.fontSize = '0.66rem';
-                noteBadge.style.padding = '1px 5px';
+                noteBadge.className = 'badge micro muted';
                 noteBadge.textContent = 'Inference: BELUM TERSEDIA';
                 nameWrap.appendChild(noteBadge);
             }
@@ -902,6 +928,7 @@
             const act = document.createElement('div');
             act.className = 'ds-prev-actions';
             const sel = document.createElement('select');
+            sel.setAttribute('aria-label', 'Pilih label kelas untuk ' + item.fileName);
             [
                 ['masa_pertumbuhan', 'Masa Pertumbuhan'],
                 ['mendekati_panen', 'Mendekati Panen'],
@@ -1033,7 +1060,10 @@
             batchRes = await GS.uploadDatasetBatch(validItems, {
                 token,
                 onProgress(p) {
-                    if (progBar) progBar.style.width = p.percent + '%';
+                    if (progBar) {
+                        progBar.style.width = p.percent + '%';
+                        if (progBar.parentElement) progBar.parentElement.setAttribute('aria-valuenow', String(p.percent));
+                    }
                     if (progTxt) progTxt.textContent = `Mengunggah (${p.completed}/${p.total}): ${p.fileName} (${p.percent}%)`;
                 }
             });
@@ -1120,6 +1150,7 @@
                 box.rel = 'noopener noreferrer';
                 const im = document.createElement('img');
                 im.loading = 'lazy';
+                im.decoding = 'async';
                 im.alt = 'Citra ' + fmtDayTime(r.t);
                 im.src = url;
                 box.appendChild(im);
@@ -1130,7 +1161,7 @@
             const meta = document.createElement('div');
             meta.className = 'shot-meta';
             const w = document.createElement('b');
-            w.textContent = r.width !== null ? `Lebar Daun: ${r.width.toFixed(1)} px` : (r.label === 'bukan_selada' ? 'Bukan Selada (0 px)' : 'Lebar Daun: —');
+            w.textContent = r.width !== null ? `Lebar Daun: ${r.width.toFixed(1)} px` : (r.label === 'bukan_selada' ? 'Bukan Selada (0 px)' : 'Lebar Daun: --');
 
             const fInfo = document.createElement('span');
             fInfo.textContent = r.fileName + (r.fnv1a ? ` · #${r.fnv1a}` : '');
@@ -1220,6 +1251,7 @@
                         renderGallery();
                         toast(`Label diperbarui ke ${CLASSES[nextLbl].label}`);
                     } else {
+                        e.target.value = r.label;
                         toast(res.error || 'Gagal mengubah label');
                     }
                 });
@@ -1284,9 +1316,30 @@
         });
         if ($('#camSnap')) {
             $('#camSnap').addEventListener('click', () => {
-                cam.mode = 'foto';
-                setSeg($('#segCam'), cam.mode);
-                camStart();
+                const host = Sec.isValidCameraHost($('#camIp').value);
+                if (!host) {
+                    setBadge($('#camBadge'), 'IP tidak valid', 'err');
+                    setCamError('Format IP/host tidak valid. Gunakan contoh: 192.168.1.50 atau esp32cam.local');
+                    camShow('Alamat IP/host kamera tidak valid.');
+                    return;
+                }
+                setCamError('');
+                Cfg.get().camIp = host;
+                Cfg.save();
+                camStop();
+                setBadge($('#camBadge'), 'Mengambil snapshot…', 'warn');
+                camShow('Mengambil satu snapshot dari kamera…');
+                const img = $('#camImg');
+                img.onload = () => {
+                    setBadge($('#camBadge'), 'Snapshot', 'ok');
+                    $('#camMsg').hidden = true;
+                    img.hidden = false;
+                };
+                img.onerror = () => {
+                    setBadge($('#camBadge'), 'Gagal', 'err');
+                    camShow('Gagal mengambil snapshot. Pastikan ESP32-CAM menyala dan satu jaringan Wi-Fi.');
+                };
+                img.src = `http://${host}/capture?t=${Date.now()}`;
             });
         }
         if ($('#camFull')) {
@@ -1407,9 +1460,7 @@
         if ($('#galNext')) $('#galNext').addEventListener('click', () => { galPage += 1; renderGallery(); });
     }
 
-    // ======================================================================
     // Prediksi LSTM (satu-satunya tempat data prediksi tampil)
-    // ======================================================================
     let fcToken = 0;
     let fcSig = '';
     let fcTraining = false;
@@ -1424,7 +1475,7 @@
             const title = document.createElement('small');
             title.textContent = d ? `Hari +${i + 1} · ${fmtDay(d.t)}` : `Hari +${i + 1}`;
             const val = document.createElement('b');
-            val.textContent = d ? d.width.toFixed(1) + ' px' : '—';
+            val.textContent = d ? d.width.toFixed(1) + ' px' : '--';
             const stage = document.createElement('span');
             const label = d && d.stage !== null ? AI.stageLabel(d.stage) : null;
             const key = label ? Object.keys(CLASSES).find(k => CLASSES[k].ord === d.stage) : null;
@@ -1438,7 +1489,9 @@
 
     function setProgress(have, text) {
         const pct = Math.min(100, Math.round((have / FC.MIN_DAYS) * 100));
-        $('#fcProgress').style.width = pct + '%';
+        const bar = $('#fcProgress');
+        bar.style.width = pct + '%';
+        if (bar.parentElement) bar.parentElement.setAttribute('aria-valuenow', String(pct));
         $('#fcProgressText').textContent = text;
     }
 
@@ -1551,9 +1604,7 @@
         }
     }
 
-    // ======================================================================
     // AI Assistant
-    // ======================================================================
     function aiContext() {
         const leaf = GS.latest();
         return { sensor: DS.getLatest(), leaf: leaf, forecast: lastForecast };
@@ -1586,9 +1637,7 @@
         });
     }
 
-    // ======================================================================
     // Navigasi
-    // ======================================================================
     function renderPage(id) {
         if (id === 'dashboard') renderDashboard();
         else if (id === 'kamera') renderCamera();
@@ -1598,6 +1647,9 @@
 
     function showPage(id) {
         if (!PAGES[id]) id = 'dashboard';
+        if (activePage === 'kamera' && id !== 'kamera' && cam.running) {
+            camStop();
+        }
         activePage = id;
         Object.keys(PAGES).forEach(k => { $('#p-' + k).hidden = k !== id; });
         $$('.nav-link').forEach(a => {
@@ -1616,9 +1668,7 @@
         showPage((location.hash || '#dashboard').replace(/^#/, ''));
     }
 
-    // ======================================================================
     // Inisialisasi
-    // ======================================================================
     function init() {
         bindDashboard();
         bindCamera();
@@ -1635,7 +1685,19 @@
         });
 
         let resizeTimer = null;
-        const rerender = () => {
+        const lastWidths = new WeakMap();
+        const rerender = (entries) => {
+            if (Array.isArray(entries)) {
+                let changed = false;
+                entries.forEach(ent => {
+                    const w = Math.round(ent.contentRect ? ent.contentRect.width : 0);
+                    if (w > 0 && lastWidths.get(ent.target) !== w) {
+                        lastWidths.set(ent.target, w);
+                        changed = true;
+                    }
+                });
+                if (!changed) return;
+            }
             clearTimeout(resizeTimer);
             resizeTimer = setTimeout(() => {
                 if (activePage === 'dashboard') { renderTeleChart(); renderLeafChart(); }
@@ -1643,10 +1705,12 @@
                 else if (activePage === 'prediksi') drawForecastChart(null, GS.daily());
             }, 150);
         };
-        // Gambar ulang grafik tiap kali lebar kontainernya berubah (rotasi, tampil dari tersembunyi, dsb.)
         if (typeof ResizeObserver !== 'undefined') {
             const ro = new ResizeObserver(rerender);
-            ['#chTele', '#chLeaf', '#chForecast'].forEach(s => ro.observe($(s)));
+            ['#chTele', '#chLeaf', '#chForecast'].forEach(s => {
+                const el = $(s);
+                if (el) ro.observe(el);
+            });
         } else {
             window.addEventListener('resize', rerender);
         }
