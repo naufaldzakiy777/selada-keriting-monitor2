@@ -743,7 +743,8 @@
         lastSource: null,
         lastSeg: null,
         lastProbs: null,
-        lastSourceName: ''
+        lastSourceName: '',
+        lastFileSizeTxt: ''
     };
 
     function buildSafePortalUrl(raw) {
@@ -877,7 +878,7 @@
         img.removeAttribute('src');
         $('#camOff').hidden = true;
         $('#camGo').hidden = false;
-        if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
+        if ($('#detFromCam')) $('#detFromCam').disabled = true;
         setBadge($('#camBadge'), 'Terputus', 'muted');
         camShow(msg || 'Masukkan IP kamera untuk memulai.');
         renderCamNodeMeta();
@@ -927,7 +928,7 @@
             img.removeAttribute('src');
             $('#camOff').hidden = true;
             $('#camGo').hidden = false;
-            if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
+            if ($('#detFromCam')) $('#detFromCam').disabled = true;
             setBadge($('#camBadge'), 'Gagal', 'err');
             const httpsNote = location.protocol === 'https:'
                 ? ' Halaman HTTPS memblokir kamera HTTP lokal; buka lewat HTTP LAN.'
@@ -942,7 +943,7 @@
             setBadge($('#camBadge'), 'Live', 'ok');
             $('#camMsg').hidden = true;
             img.hidden = false;
-            if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = false;
+            if ($('#detFromCam')) $('#detFromCam').disabled = false;
         };
 
         if (cam.mode === 'stream') {
@@ -967,10 +968,17 @@
         }
     }
 
+    function fmtBytes(bytes) {
+        const n = Number(bytes) || 0;
+        if (n < 1024) return `${n} B`;
+        if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+        return `${(n / 1048576).toFixed(2)} MB`;
+    }
+
     function getDetPxPerCm() {
         const el = $('#detPxPerCm');
-        const v = el ? Sec.validateNumber(el.value, 1, 200, 10) : 10;
-        return v !== null ? v : 10;
+        const v = el ? Sec.validateNumber(el.value, 1, 200, 40) : 40;
+        return v !== null ? v : 40;
     }
 
     function morphPass(mask, w, h, erode) {
@@ -996,7 +1004,7 @@
 
     /**
      * Segmentasi vegetasi daun selada nyata berbasis Excess Green Index (ExG = 2G - R - B)
-     * + ambang adaptif + morfologi opening/closing (konsisten dengan scripts/growth_cv_pipeline.py).
+     * + peta 5 warna kondisi daun nyata (sehat, kuning, nekrosis, bercak gelap, lubang internal).
      */
     function segmentLettuceLeaf(rgba, w, h, origW, origH) {
         const total = w * h;
@@ -1051,6 +1059,11 @@
         let leafAreaPx = 0;
         let leafExgSum = 0;
         let xMin = w, xMax = -1, yMin = h, yMax = -1;
+        const rowLeft = new Int32Array(h).fill(w);
+        const rowRight = new Int32Array(h).fill(-1);
+        const colTop = new Int32Array(w).fill(h);
+        const colBot = new Int32Array(w).fill(-1);
+
         for (let y = 0; y < h; y++) {
             const row = y * w;
             for (let x = 0; x < w; x++) {
@@ -1062,6 +1075,10 @@
                     if (x > xMax) xMax = x;
                     if (y < yMin) yMin = y;
                     if (y > yMax) yMax = y;
+                    if (x < rowLeft[y]) rowLeft[y] = x;
+                    if (x > rowRight[y]) rowRight[y] = x;
+                    if (y < colTop[x]) colTop[x] = y;
+                    if (y > colBot[x]) colBot[x] = y;
                 }
             }
         }
@@ -1078,6 +1095,68 @@
         } else if (greenIndexPct < DET_MIN_GREEN_PCT || leafAreaPx < DET_MIN_AREA_PX || workWidthPx < DET_MIN_WIDTH_PX) {
             rejectReason = `Indeks hijau daun ${greenIndexPct.toFixed(1)}% di bawah ambang vegetasi nyata (${DET_MIN_GREEN_PCT}%); objek tidak terdeteksi sebagai daun selada keriting.`;
         }
+        const isLettuce = !rejectReason;
+
+        // Klasifikasi piksel nyata 5 warna kondisi daun (1=sehat, 2=kuning, 3=nekrosis, 4=bercak gelap, 5=lubang)
+        const conditionMap = new Uint8Array(total);
+        const conditionCounts = { healthy: 0, yellow: 0, necrosis: 0, spot: 0, hole: 0 };
+        if (leafAreaPx > 0) {
+            for (let y = 0; y < h; y++) {
+                const row = y * w;
+                const rl = rowLeft[y];
+                const rr = rowRight[y];
+                const rowSpan = rr - rl;
+                for (let x = 0; x < w; x++) {
+                    const idx = row + x;
+                    const isGreenMask = mask[idx] === 1;
+                    const inInterior = isLettuce && leafAreaPx >= DET_MIN_AREA_PX &&
+                        rr >= rl && x >= rl && x <= rr &&
+                        colBot[x] >= colTop[x] && y >= colTop[x] && y <= colBot[x];
+                    if (!isGreenMask && !inInterior) continue;
+
+                    const strictlyEnclosed = inInterior &&
+                        rowSpan >= 6 && x >= rl + 2 && x <= rr - 2 &&
+                        (colBot[x] - colTop[x]) >= 6 && y >= colTop[x] + 2 && y <= colBot[x] - 2;
+
+                    const o = idx * 4;
+                    const r = rgba[o];
+                    const g = rgba[o + 1];
+                    const b = rgba[o + 2];
+                    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+
+                    let code = 0;
+                    if ((r >= 70 && r > g * 1.85 && r > b * 1.4 && l < 135) ||
+                        (!isGreenMask && strictlyEnclosed && l >= 12 && l < 46 && r >= g * 0.95)) {
+                        code = 4;
+                        conditionCounts.spot++;
+                    } else if ((isGreenMask && r >= g * 0.80 && b < g * 0.68 && l >= 70) ||
+                        (!isGreenMask && r >= 120 && g >= 105 && r <= g * 1.32 && g >= r * 0.72 && b < Math.min(r, g) * 0.68)) {
+                        code = 2;
+                        conditionCounts.yellow++;
+                    } else if (!isGreenMask && r >= 85 && g >= 48 && r > g * 1.15 && r <= g * 1.85 && g > b * 1.25 && b < 110 && l >= 45 && l <= 165) {
+                        code = 3;
+                        conditionCounts.necrosis++;
+                    } else if (isGreenMask) {
+                        code = 1;
+                        conditionCounts.healthy++;
+                    } else if (strictlyEnclosed) {
+                        code = 5;
+                        conditionCounts.hole++;
+                    }
+                    conditionMap[idx] = code;
+                }
+            }
+        }
+
+        const classifiedTotal = conditionCounts.healthy + conditionCounts.yellow + conditionCounts.necrosis + conditionCounts.spot + conditionCounts.hole;
+        const toPct = n => (classifiedTotal ? (n / classifiedTotal) * 100 : 0);
+        const conditionPct = {
+            healthy: toPct(conditionCounts.healthy),
+            yellow: toPct(conditionCounts.yellow),
+            necrosis: toPct(conditionCounts.necrosis),
+            spot: toPct(conditionCounts.spot),
+            hole: toPct(conditionCounts.hole)
+        };
 
         return {
             workW: w,
@@ -1085,6 +1164,9 @@
             origW: origW || w,
             origH: origH || h,
             mask,
+            conditionMap,
+            conditionCounts,
+            conditionPct,
             meanLum,
             threshold,
             leafAreaPx,
@@ -1093,10 +1175,18 @@
             workWidthPx,
             leafWidthPx,
             bbox: xMax >= xMin ? [xMin, yMin, xMax, yMax] : [0, 0, 0, 0],
-            isLettuce: !rejectReason,
+            isLettuce,
             rejectReason
         };
     }
+
+    const COND_PALETTE = {
+        1: [34, 197, 94],    // Hijau sehat (#22c55e)
+        2: [234, 179, 8],    // Kuning menguning (#eab308)
+        3: [194, 120, 56],   // Cokelat nekrosis (#c27838)
+        4: [239, 68, 68],    // Merah bercak gelap (#ef4444)
+        5: [56, 189, 248]    // Biru lubang (#38bdf8)
+    };
 
     function renderSegmentationCanvas(canvas, sourceEl, seg, pxPerCm) {
         if (!canvas || !seg || typeof canvas.getContext !== 'function') return;
@@ -1112,25 +1202,32 @@
 
         const imgData = ctx.getImageData(0, 0, w, h);
         const d = imgData.data;
-        const m = seg.mask;
+        const cmap = seg.conditionMap || seg.mask;
 
         for (let y = 0; y < h; y++) {
             const row = y * w;
             for (let x = 0; x < w; x++) {
                 const idx = row + x;
-                if (!m[idx]) continue;
-                const isEdge = x === 0 || y === 0 || x === w - 1 || y === h - 1 ||
-                    !m[idx - 1] || !m[idx + 1] || !m[idx - w] || !m[idx + w];
+                const code = cmap[idx];
                 const o = idx * 4;
+                if (!code) {
+                    d[o] = Math.round(d[o] * 0.48);
+                    d[o + 1] = Math.round(d[o + 1] * 0.48);
+                    d[o + 2] = Math.round(d[o + 2] * 0.48);
+                    continue;
+                }
+                const rgb = COND_PALETTE[code] || COND_PALETTE[1];
+                const isEdge = x === 0 || y === 0 || x === w - 1 || y === h - 1 ||
+                    !cmap[idx - 1] || !cmap[idx + 1] || !cmap[idx - w] || !cmap[idx + w];
                 if (isEdge) {
-                    d[o] = 20;
-                    d[o + 1] = 83;
-                    d[o + 2] = 49;
+                    d[o] = rgb[0];
+                    d[o + 1] = rgb[1];
+                    d[o + 2] = rgb[2];
                     d[o + 3] = 255;
                 } else {
-                    d[o] = Math.round(d[o] * 0.62 + 31 * 0.38);
-                    d[o + 1] = Math.round(d[o + 1] * 0.62 + 130 * 0.38);
-                    d[o + 2] = Math.round(d[o + 2] * 0.62 + 74 * 0.38);
+                    d[o] = Math.round(d[o] * 0.30 + rgb[0] * 0.70);
+                    d[o + 1] = Math.round(d[o + 1] * 0.30 + rgb[1] * 0.70);
+                    d[o + 2] = Math.round(d[o + 2] * 0.30 + rgb[2] * 0.70);
                 }
             }
         }
@@ -1140,7 +1237,7 @@
             const [x0, y0, x1, y1] = seg.bbox;
             const bw = x1 - x0 + 1;
             const bh = y1 - y0 + 1;
-            ctx.strokeStyle = '#1d5fa7';
+            ctx.strokeStyle = '#38bdf8';
             ctx.lineWidth = 2;
             ctx.strokeRect(x0 + 0.5, y0 + 0.5, bw, bh);
 
@@ -1150,9 +1247,9 @@
             const tw = ctx.measureText(label).width;
             const bx = Math.max(2, Math.min(w - tw - 12, x0));
             const by = y0 >= 22 ? y0 - 20 : Math.min(h - 20, y0 + 4);
-            ctx.fillStyle = '#18221b';
+            ctx.fillStyle = '#090d16';
             ctx.fillRect(bx, by, tw + 10, 18);
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f1f5f9';
             ctx.fillText(label, bx + 5, by + 13);
         }
     }
@@ -1300,30 +1397,35 @@
     function renderDetectorMetricsAndBars() {
         const pxPerCm = getDetPxPerCm();
         if ($('#detCalibNote')) {
-            $('#detCalibNote').textContent = `Konversi transparan: lebar (cm) = lebar (px) / ${pxPerCm} px/cm. Sesuaikan dengan jarak lensa kamera.`;
+            $('#detCalibNote').textContent = `Default 40 px/cm · lebar (cm) = lebar (px) ÷ ${pxPerCm} px/cm`;
         }
+
+        const hasFile = Boolean(det.lastSourceName);
+        if ($('#detFileMeta')) $('#detFileMeta').hidden = !hasFile;
+        if ($('#detFileName')) $('#detFileName').textContent = hasFile ? det.lastSourceName : '--';
+        if ($('#detFileSize')) $('#detFileSize').textContent = det.lastFileSizeTxt || '--';
 
         const seg = det.lastSeg;
         const probs = det.lastProbs;
-        const modelTag = det.model ? `MobileNetV2 (${det.backend || 'tfjs'})` : 'MobileNetV2 v2.0.0';
+        const speciesCard = $('#detSpeciesCard');
 
         if (!seg) {
-            renderStatBar($('#detMetricStrip'), [
-                ['Fase Prediksi', '--'],
-                ['Indeks Hijau Daun', '--'],
-                ['Estimasi Lebar Daun', '--'],
-                ['Kalibrasi & Model', `${pxPerCm} px/cm · ${modelTag}`]
-            ]);
-            renderDetectorProbBars(null, null);
+            if (speciesCard) {
+                speciesCard.classList.toggle('is-valid', false);
+                speciesCard.classList.toggle('is-rejected', false);
+            }
+            setBadge($('#detSpeciesBadge'), 'Menunggu', 'muted');
+            if ($('#detSpeciesName')) $('#detSpeciesName').textContent = 'Menunggu citra';
+            if ($('#detSpeciesLatin')) $('#detSpeciesLatin').textContent = 'Unggah foto daun untuk verifikasi';
+            if ($('#detSpeciesMeta')) $('#detSpeciesMeta').textContent = 'Indeks hijau: --';
+
+            if ($('#detWidthCmBig')) $('#detWidthCmBig').textContent = '-- cm';
+            if ($('#detWidthFormula')) $('#detWidthFormula').textContent = `-- px ÷ ${pxPerCm} px/cm = -- cm`;
+
+            renderDetectorProbBars(null, null, null);
             return;
         }
 
-        const greenTxt = `${seg.greenIndexPct.toFixed(1)}%`;
-        const widthTxt = seg.isLettuce
-            ? `${seg.leafWidthPx} px (${(seg.leafWidthPx / pxPerCm).toFixed(1)} cm)`
-            : '0 px (tidak terdeteksi)';
-
-        let phaseTxt = 'Bukan Daun Selada';
         let topCls = null;
         if (seg.isLettuce && probs) {
             let bestK = det.classNames[0];
@@ -1335,18 +1437,36 @@
                 }
             });
             topCls = bestK;
-            const cObj = CLASSES[bestK];
-            phaseTxt = `${cObj ? cObj.label : bestK} (${(bestV * 100).toFixed(1)}%)`;
-        } else if (seg.isLettuce) {
-            phaseTxt = 'Menunggu inferensi…';
         }
 
-        renderStatBar($('#detMetricStrip'), [
-            ['Fase Prediksi', phaseTxt],
-            ['Indeks Hijau Daun', greenTxt],
-            ['Estimasi Lebar Daun', widthTxt],
-            ['Kalibrasi & Model', `${pxPerCm} px/cm · ${modelTag}`]
-        ]);
+        if (seg.isLettuce) {
+            if (speciesCard) {
+                speciesCard.classList.toggle('is-valid', true);
+                speciesCard.classList.toggle('is-rejected', false);
+            }
+            const healthyPct = seg.conditionPct ? seg.conditionPct.healthy.toFixed(0) : '0';
+            setBadge($('#detSpeciesBadge'), 'Terverifikasi', 'ok');
+            if ($('#detSpeciesName')) $('#detSpeciesName').textContent = 'Selada Keriting';
+            if ($('#detSpeciesLatin')) $('#detSpeciesLatin').textContent = 'Lactuca sativa var. crispa';
+            if ($('#detSpeciesMeta')) $('#detSpeciesMeta').textContent = `Indeks hijau ${seg.greenIndexPct.toFixed(1)}% · sehat ${healthyPct}%`;
+
+            const cmVal = (seg.leafWidthPx / pxPerCm).toFixed(1);
+            if ($('#detWidthCmBig')) $('#detWidthCmBig').textContent = `${cmVal} cm`;
+            if ($('#detWidthFormula')) $('#detWidthFormula').textContent = `${seg.leafWidthPx} px ÷ ${pxPerCm} px/cm = ${cmVal} cm`;
+        } else {
+            if (speciesCard) {
+                speciesCard.classList.toggle('is-valid', false);
+                speciesCard.classList.toggle('is-rejected', true);
+            }
+            setBadge($('#detSpeciesBadge'), 'Ditolak', 'err');
+            if ($('#detSpeciesName')) $('#detSpeciesName').textContent = 'Bukan Daun Selada';
+            if ($('#detSpeciesLatin')) $('#detSpeciesLatin').textContent = 'Objek non-selada / tidak terdeteksi';
+            if ($('#detSpeciesMeta')) $('#detSpeciesMeta').textContent = `Indeks hijau ${seg.greenIndexPct.toFixed(1)}% (min. ${DET_MIN_GREEN_PCT}%)`;
+
+            if ($('#detWidthCmBig')) $('#detWidthCmBig').textContent = '-- cm';
+            if ($('#detWidthFormula')) $('#detWidthFormula').textContent = `-- px ÷ ${pxPerCm} px/cm = -- cm`;
+        }
+
         renderDetectorProbBars(seg, probs, topCls);
 
         if ($('#detSegCanvas') && det.lastSource && !$('#detSegCanvas').hidden) {
@@ -1360,97 +1480,45 @@
         list.textContent = '';
 
         const ordered = [
-            ['masa_pertumbuhan', 'Masa Pertumbuhan', 'info'],
-            ['mendekati_panen', 'Mendekati Panen', 'warn'],
-            ['siap_panen', 'Siap Panen', 'ok']
+            ['masa_pertumbuhan', 'Masa Pertumbuhan', '1–20 HST', 'info'],
+            ['mendekati_panen', 'Mendekati Panen', '21–35 HST', 'warn'],
+            ['siap_panen', 'Siap Panen', '36–42 HST', 'ok']
         ];
 
-        ordered.forEach(([key, label, tone]) => {
+        ordered.forEach(([key, label, hstRange, tone]) => {
             const hasProb = Boolean(seg && seg.isLettuce && probs && Number.isFinite(probs[key]));
-            const pct = hasProb ? (probs[key] * 100) : 0;
+            const pct = hasProb ? Math.max(0, Math.min(100, probs[key] * 100)) : 0;
             const isTop = Boolean(hasProb && topCls === key);
 
-            const row = document.createElement('div');
-            row.className = 'class-row';
+            const col = document.createElement('div');
+            col.className = 'vbar-col' + (isTop ? ' is-top' : '');
+            col.setAttribute('role', 'listitem');
 
-            const top = document.createElement('div');
-            top.className = 'class-top';
+            const pctEl = document.createElement('b');
+            pctEl.className = 'vbar-pct';
+            pctEl.textContent = hasProb ? `${pct.toFixed(1)}%` : '--';
 
-            const nameWrap = document.createElement('span');
-            nameWrap.className = 'class-name-wrap';
-            const nameEl = document.createElement('span');
-            nameEl.textContent = label;
-            nameWrap.appendChild(nameEl);
-
-            if (isTop) {
-                const b = document.createElement('span');
-                b.className = 'badge micro ' + tone;
-                b.textContent = 'TERDETEKSI';
-                nameWrap.appendChild(b);
-            }
-
-            const val = document.createElement('b');
-            val.textContent = hasProb ? `${pct.toFixed(1)}%` : '--';
-
-            top.appendChild(nameWrap);
-            top.appendChild(val);
-
-            const bar = document.createElement('div');
-            bar.className = 'bar';
+            const track = document.createElement('div');
+            track.className = 'vbar-track';
             const fill = document.createElement('span');
-            fill.className = tone === 'ok' ? '' : tone;
-            fill.style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
-            bar.appendChild(fill);
+            fill.className = 'vbar-fill ' + (hasProb ? tone : 'muted');
+            fill.style.height = `${pct.toFixed(1)}%`;
+            track.appendChild(fill);
 
-            row.appendChild(top);
-            row.appendChild(bar);
-            list.appendChild(row);
+            const nameEl = document.createElement('span');
+            nameEl.className = 'vbar-name';
+            nameEl.textContent = label;
+
+            const hstEl = document.createElement('small');
+            hstEl.className = 'vbar-hst';
+            hstEl.textContent = hstRange;
+
+            col.appendChild(pctEl);
+            col.appendChild(track);
+            col.appendChild(nameEl);
+            col.appendChild(hstEl);
+            list.appendChild(col);
         });
-
-        // Baris ke-4: status gerbang validasi non-selada (ExG) secara jujur
-        const nonRow = document.createElement('div');
-        nonRow.className = 'class-row' + (seg && !seg.isLettuce ? '' : ' is-unavailable');
-        const nonTop = document.createElement('div');
-        nonTop.className = 'class-top';
-        const nonWrap = document.createElement('span');
-        nonWrap.className = 'class-name-wrap';
-        const nonName = document.createElement('span');
-        nonName.textContent = 'Bukan Daun Selada';
-        nonWrap.appendChild(nonName);
-
-        const nonBadge = document.createElement('span');
-        if (seg && !seg.isLettuce) {
-            nonBadge.className = 'badge micro err';
-            nonBadge.textContent = 'TERDETEKSI (ExG)';
-        } else {
-            nonBadge.className = 'badge micro muted';
-            nonBadge.textContent = 'VALIDASI ExG';
-        }
-        nonWrap.appendChild(nonBadge);
-
-        const nonVal = document.createElement('b');
-        if (seg && !seg.isLettuce) {
-            nonVal.textContent = 'Ditolak (bukan selada)';
-        } else if (seg && seg.isLettuce) {
-            nonVal.textContent = 'Lolos validasi daun';
-            nonVal.className = 'class-unavail-note';
-        } else {
-            nonVal.textContent = 'Gerbang pra-klasifikasi';
-            nonVal.className = 'class-unavail-note';
-        }
-        nonTop.appendChild(nonWrap);
-        nonTop.appendChild(nonVal);
-
-        const nonBar = document.createElement('div');
-        nonBar.className = 'bar';
-        const nonFill = document.createElement('span');
-        nonFill.className = seg && !seg.isLettuce ? 'err' : 'muted';
-        nonFill.style.width = seg && !seg.isLettuce ? '100%' : '0%';
-        nonBar.appendChild(nonFill);
-
-        nonRow.appendChild(nonTop);
-        nonRow.appendChild(nonBar);
-        list.appendChild(nonRow);
     }
 
     function resetDetector() {
@@ -1463,6 +1531,7 @@
         det.lastSeg = null;
         det.lastProbs = null;
         det.lastSourceName = '';
+        det.lastFileSizeTxt = '';
 
         if ($('#detFileInput')) $('#detFileInput').value = '';
         if ($('#detOrigImg')) {
@@ -1478,17 +1547,22 @@
         if ($('#detSegEmpty')) $('#detSegEmpty').hidden = false;
         if ($('#detReset')) $('#detReset').disabled = true;
         setBadge($('#detStatusBadge'), 'Siap', 'muted');
-        if ($('#detMsg')) $('#detMsg').textContent = 'Unggah foto selada keriting untuk memulai segmentasi daun dan klasifikasi MobileNetV2.';
+        if ($('#detMsg')) $('#detMsg').textContent = 'Unggah foto selada keriting untuk memulai segmentasi 5 warna daun dan klasifikasi MobileNetV2.';
         if ($('#detSummary')) $('#detSummary').textContent = 'Model MobileNetV2 (3 kelas fase pertumbuhan) dimuat otomatis saat analisis pertama dijalankan.';
         renderDetectorMetricsAndBars();
     }
 
-    async function analyzeLettuceSource(sourceEl, origUrl, sourceName, origW, origH) {
+    async function analyzeLettuceSource(sourceEl, origUrl, sourceName, origW, origH, fileSizeTxt) {
         const token = ++det.reqToken;
         det.lastSource = sourceEl;
         det.lastSeg = null;
         det.lastProbs = null;
         det.lastSourceName = sourceName || 'Citra selada';
+        det.lastFileSizeTxt = fileSizeTxt || `${origW || 320}×${origH || 240} px`;
+
+        if ($('#detFileMeta')) $('#detFileMeta').hidden = false;
+        if ($('#detFileName')) $('#detFileName').textContent = det.lastSourceName;
+        if ($('#detFileSize')) $('#detFileSize').textContent = det.lastFileSizeTxt;
 
         if ($('#detOrigImg')) {
             if (origUrl) $('#detOrigImg').src = origUrl;
@@ -1498,7 +1572,7 @@
         if ($('#detReset')) $('#detReset').disabled = false;
 
         setBadge($('#detStatusBadge'), 'Menganalisis…', 'warn');
-        if ($('#detMsg')) $('#detMsg').textContent = `Menjalankan segmentasi ExG pada ${det.lastSourceName}…`;
+        if ($('#detMsg')) $('#detMsg').textContent = `Menjalankan segmentasi 5 warna daun pada ${det.lastSourceName}…`;
 
         // Buat kanvas kerja maks 320px untuk segmentasi cepat & konsisten
         const maxSide = 320;
@@ -1560,7 +1634,7 @@
             }
             if ($('#detSummary')) {
                 const cmVal = (seg.leafWidthPx / getDetPxPerCm()).toFixed(1);
-                $('#detSummary').textContent = `${cObj.label}: ${cObj.desc}. Indeks hijau ${seg.greenIndexPct.toFixed(1)}% dengan estimasi lebar kanopi ${seg.leafWidthPx} px (${cmVal} cm).`;
+                $('#detSummary').textContent = `${cObj.label}: ${cObj.desc}. Indeks hijau ${seg.greenIndexPct.toFixed(1)}% dengan estimasi lebar daun ${seg.leafWidthPx} px (${cmVal} cm).`;
             }
             renderDetectorMetricsAndBars();
         } catch (err) {
@@ -1568,7 +1642,7 @@
             setBadge($('#detStatusBadge'), 'Inferensi Gagal', 'err');
             const errMsg = err && err.message ? err.message : 'kesalahan tidak diketahui';
             if ($('#detMsg')) $('#detMsg').textContent = `Segmentasi daun selesai, namun inferensi MobileNetV2 gagal: ${errMsg}`;
-            if ($('#detSummary')) $('#detSummary').textContent = 'Pastikan koneksi ke TensorFlow.js dan berkas models/tfjs/model.json tersedia lalu unggah ulang atau tekan Reset.';
+            if ($('#detSummary')) $('#detSummary').textContent = 'Pastikan koneksi ke TensorFlow.js dan berkas models/tfjs/model.json tersedia lalu unggah ulang atau tekan Hapus.';
             renderDetectorMetricsAndBars();
         }
     }
@@ -1616,7 +1690,8 @@
                 if ($('#detMsg')) $('#detMsg').textContent = `Resolusi gambar (${nw}×${nh} px) di bawah minimum 64×64 px.`;
                 return;
             }
-            analyzeLettuceSource(img, blobUrl, file.name || 'foto-selada', nw, nh);
+            const sizeTxt = `${fmtBytes(file.size || bytes.length)} · ${nw}×${nh} px`;
+            analyzeLettuceSource(img, blobUrl, file.name || 'foto-selada', nw, nh, sizeTxt);
         };
         img.onerror = () => {
             setBadge($('#detStatusBadge'), 'Gambar rusak', 'err');
@@ -1646,7 +1721,7 @@
             // Uji akses piksel untuk mendeteksi CORS tainted canvas secara jujur
             pCtx.getImageData(0, 0, 1, 1);
             const dataUrl = probe.toDataURL('image/png');
-            analyzeLettuceSource(probe, dataUrl, 'Snapshot ESP32-CAM', nw, nh);
+            analyzeLettuceSource(probe, dataUrl, 'Snapshot ESP32-CAM', nw, nh, `${nw}×${nh} px · HTTP LAN`);
         } catch (_) {
             setBadge($('#detStatusBadge'), 'Diblokir CORS', 'warn');
             if ($('#detMsg')) {
@@ -1723,7 +1798,7 @@
                     img.onload = null;
                     img.onerror = null;
                     img.removeAttribute('src');
-                    if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
+                    if ($('#detFromCam')) $('#detFromCam').disabled = true;
                     setBadge($('#camBadge'), 'Gagal', 'err');
                     const httpsNote = location.protocol === 'https:'
                         ? ' Halaman HTTPS memblokir kamera HTTP lokal; buka lewat HTTP LAN.'
@@ -1738,14 +1813,14 @@
                     setBadge($('#camBadge'), 'Snapshot', 'ok');
                     $('#camMsg').hidden = true;
                     img.hidden = false;
-                    if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = false;
+                    if ($('#detFromCam')) $('#detFromCam').disabled = false;
                 };
                 img.onerror = snapFail;
                 img.src = `http://${host}/capture?t=${Date.now()}`;
             });
         }
-        if ($('#camAnalyzeSnap')) {
-            $('#camAnalyzeSnap').addEventListener('click', analyzeCameraSnapshot);
+        if ($('#detFromCam')) {
+            $('#detFromCam').addEventListener('click', analyzeCameraSnapshot);
         }
         if ($('#camFull')) {
             $('#camFull').addEventListener('click', () => {
@@ -1788,11 +1863,11 @@
         if ($('#detReset')) {
             $('#detReset').addEventListener('click', () => {
                 resetDetector();
-                toast('Hasil deteksi direset');
+                toast('Hasil deteksi dihapus');
             });
         }
         resetDetector();
-        if ($('#camAnalyzeSnap')) $('#camAnalyzeSnap').disabled = true;
+        if ($('#detFromCam')) $('#detFromCam').disabled = true;
     }
 
     // Prediksi LSTM (satu-satunya tempat data prediksi tampil)

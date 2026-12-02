@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="color-scheme" content="light">
+    <meta name="color-scheme" content="dark">
     <title>Selada Keriting Monitor · Kelompok 5</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231f6f43' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22v-7'/%3E%3Cpath d='M9 15c-3 0-5-2-5-5 0-3 2-6 8-8 6 2 8 5 8 8 0 3-2 5-5 5'/%3E%3C/svg%3E">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22v-7'/%3E%3Cpath d='M9 15c-3 0-5-2-5-5 0-3 2-6 8-8 6 2 8 5 8 8 0 3-2 5-5 5'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
@@ -285,7 +285,6 @@
                         </div>
                         <div class="controls">
                             <button type="button" class="btn sm" id="camSnap">Ambil Snapshot</button>
-                            <button type="button" class="btn sm" id="camAnalyzeSnap" disabled>Analisa Snapshot</button>
                             <button type="button" class="btn sm" id="camFull">Layar Penuh</button>
                         </div>
                     </div>
@@ -301,12 +300,9 @@
                     <div class="card-head">
                         <div>
                             <h2>Deteksi Kematangan Selada</h2>
-                            <p class="hint">Segmentasi vegetasi daun ExG nyata &amp; inferensi MobileNetV2 224×224 di browser</p>
+                            <p class="hint">Segmentasi kondisi daun 5 warna &amp; inferensi MobileNetV2 224×224 di browser</p>
                         </div>
-                        <div class="controls">
-                            <span class="badge muted" id="detStatusBadge">Siap</span>
-                            <button type="button" class="btn sm" id="detReset" disabled>Reset</button>
-                        </div>
+                        <span class="badge muted" id="detStatusBadge">Siap</span>
                     </div>
 
                     <div class="dropzone" id="detDropzone">
@@ -320,12 +316,17 @@
                     <div class="det-calib-row">
                         <label class="form-field" for="detPxPerCm">
                             <span>Kalibrasi lebar daun (px per cm)</span>
-                            <input type="number" id="detPxPerCm" min="1" max="200" step="0.5" value="10">
+                            <input type="number" id="detPxPerCm" min="1" max="200" step="0.5" value="40">
                         </label>
-                        <p class="hint det-calib-note" id="detCalibNote">Konversi transparan: lebar (cm) = lebar (px) / 10 px/cm. Sesuaikan dengan jarak lensa kamera.</p>
+                        <p class="hint det-calib-note" id="detCalibNote">Default 40 px/cm · lebar (cm) = lebar (px) ÷ 40 px/cm</p>
                     </div>
 
-                    <p class="hint det-msg" id="detMsg" aria-live="polite">Unggah foto selada keriting untuk memulai segmentasi daun dan klasifikasi MobileNetV2.</p>
+                    <p class="hint det-msg" id="detMsg" aria-live="polite">Unggah foto selada keriting untuk memulai segmentasi 5 warna daun dan klasifikasi MobileNetV2.</p>
+
+                    <div class="det-file-meta" id="detFileMeta" hidden>
+                        <span class="det-file-name" id="detFileName">--</span>
+                        <small class="det-file-size" id="detFileSize">--</small>
+                    </div>
 
                     <div class="det-preview-grid" id="detPreviewGrid">
                         <figure class="det-frame">
@@ -336,16 +337,55 @@
                             </div>
                         </figure>
                         <figure class="det-frame">
-                            <figcaption>Segmentasi Daun (ExG)</figcaption>
+                            <figcaption>Segmentasi Daun (5 Warna)</figcaption>
                             <div class="det-stage">
-                                <canvas id="detSegCanvas" width="320" height="240" aria-label="Visualisasi segmentasi daun selada keriting dan kotak pengukuran lebar daun" hidden></canvas>
-                                <p class="det-empty" id="detSegEmpty">Mask vegetasi &amp; kotak ukur akan tampil di sini.</p>
+                                <canvas id="detSegCanvas" width="320" height="240" aria-label="Visualisasi segmentasi 5 warna kondisi daun selada keriting dan kotak pengukuran lebar daun" hidden></canvas>
+                                <p class="det-empty" id="detSegEmpty">Peta 5 warna kondisi daun &amp; kotak ukur akan tampil di sini.</p>
                             </div>
                         </figure>
                     </div>
 
-                    <div class="stat-strip" id="detMetricStrip"></div>
-                    <div class="class-list" id="detProbList"></div>
+                    <ul class="det-legend" id="detLegend" aria-label="Legenda 5 warna kondisi daun">
+                        <li><span class="det-swatch sw-healthy" aria-hidden="true"></span>Hijau sehat</li>
+                        <li><span class="det-swatch sw-yellow" aria-hidden="true"></span>Kuning menguning</li>
+                        <li><span class="det-swatch sw-necrosis" aria-hidden="true"></span>Cokelat nekrosis</li>
+                        <li><span class="det-swatch sw-spot" aria-hidden="true"></span>Merah bercak gelap</li>
+                        <li><span class="det-swatch sw-hole" aria-hidden="true"></span>Biru lubang</li>
+                    </ul>
+
+                    <div class="controls det-actions">
+                        <button type="button" class="btn sm" id="detFromCam" disabled>Dari ESP32-CAM</button>
+                        <button type="button" class="btn sm danger" id="detReset" disabled>Hapus</button>
+                    </div>
+
+                    <div class="det-focus-grid" id="detFocusCards">
+                        <div class="det-focus-card" id="detSpeciesCard">
+                            <div class="det-focus-head">
+                                <span>Identifikasi Spesies</span>
+                                <span class="badge micro muted" id="detSpeciesBadge">Menunggu</span>
+                            </div>
+                            <strong class="det-species-title" id="detSpeciesName">Menunggu citra</strong>
+                            <em class="det-species-latin" id="detSpeciesLatin">Unggah foto daun untuk verifikasi</em>
+                            <small class="det-focus-sub" id="detSpeciesMeta">Indeks hijau: --</small>
+                        </div>
+                        <div class="det-focus-card" id="detWidthCard">
+                            <div class="det-focus-head">
+                                <span>Lebar Daun</span>
+                                <span class="badge micro info" id="detIdealBadge">Ideal 15 cm</span>
+                            </div>
+                            <strong class="det-cm-big" id="detWidthCmBig">-- cm</strong>
+                            <code class="det-formula" id="detWidthFormula">-- px ÷ 40 px/cm = -- cm</code>
+                        </div>
+                    </div>
+
+                    <div class="det-vchart-box">
+                        <div class="det-vchart-head">
+                            <h3 class="sub-heading">Distribusi Probabilitas Fase</h3>
+                            <span class="badge info" id="detCycleBadge">Siklus 42 HST</span>
+                        </div>
+                        <div class="det-vchart" id="detProbList" role="list" aria-label="Diagram batang vertikal probabilitas fase pertumbuhan"></div>
+                    </div>
+
                     <p class="hint" id="detSummary">Model MobileNetV2 (3 kelas fase pertumbuhan) dimuat otomatis saat analisis pertama dijalankan.</p>
                 </article>
             </div>

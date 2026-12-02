@@ -511,13 +511,15 @@ function rec(dayIdx, width, extra) {
         assert(r.includes('150.0 px') && r.includes('Siap Panen'));
     });
 
-    await test('desain tema terang editorial 60-30-10, 1 CTA utama/halaman, kontras WCAG AA, & mini-stat anti terpotong', () => {
+    await test('desain tema gelap hitam-hijau-biru 60-30-10, 1 CTA utama/halaman, kontras WCAG AA, & mini-stat anti terpotong', () => {
         const css = read('css/app.css');
-        assert(css.includes('color-scheme: light;'), 'CSS :root harus menyetel color-scheme: light');
-        assert(css.includes('--bg: #f6f7f2'), 'latar 60% harus #f6f7f2');
-        assert(css.includes('--card: #ffffff'), 'kartu 30% harus #ffffff');
-        assert(css.includes('--accent: #1f6f43'), 'aksen hijau daun <=10% harus #1f6f43');
-        assert(css.includes('--line-strong: #5c6b5e'), 'batas kontrol tajam harus #5c6b5e');
+        assert(css.includes('color-scheme: dark;'), 'CSS :root harus menyetel color-scheme: dark');
+        assert(css.includes('--bg: #090d16'), 'latar 60% harus #090d16');
+        assert(css.includes('--card: #111827'), 'kartu 30% harus #111827');
+        assert(css.includes('--accent: #10b981'), 'aksen hijau <=10% harus #10b981');
+        assert(css.includes('--blue: #38bdf8'), 'aksen biru info/grafik harus #38bdf8');
+        assert(css.includes('--line-strong: #647894'), 'batas kontrol tajam harus #647894');
+        assert(css.includes('box-shadow: none;'), 'kartu tema gelap harus tajam tanpa bayangan/glow berlebihan');
         assert(css.includes('tabular-nums'), 'harus memakai tabular-nums');
         assert(css.includes('@media (min-width: 900px)'), 'harus ada media query responsive desktop >=900px');
 
@@ -535,7 +537,7 @@ function rec(dayIdx, width, extra) {
             eq(primaryBtns.length, 1, `halaman ${pageId} harus memiliki tepat 1 .btn.primary (ditemukan ${primaryBtns.length})`);
         });
 
-        // Verifikasi matematis rasio kontras WCAG AA untuk token utama
+        // Verifikasi matematis rasio kontras WCAG AA untuk token tema gelap
         const lum = hex => {
             const h = hex.replace('#', '');
             const c = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255)
@@ -547,17 +549,24 @@ function rec(dayIdx, width, extra) {
             const l2 = Math.min(lum(a), lum(b));
             return (l1 + 0.05) / (l2 + 0.05);
         };
-        assert(ratio('#18221b', '#f6f7f2') >= 4.5, 'ink vs bg harus >= 4.5:1');
-        assert(ratio('#4a594d', '#ffffff') >= 4.5, 'muted vs card harus >= 4.5:1');
-        assert(ratio('#4a594d', '#eef1ea') >= 4.5, 'muted vs surface-sub harus >= 4.5:1');
-        assert(ratio('#ffffff', '#1f6f43') >= 4.5, 'accent-ink vs accent harus >= 4.5:1');
-        assert(ratio('#145331', '#dff2e6') >= 4.5, 'ok badge harus >= 4.5:1');
-        assert(ratio('#7c3d04', '#fef0d6') >= 4.5, 'warn badge harus >= 4.5:1');
-        assert(ratio('#9b1234', '#fde2e7') >= 4.5, 'err badge harus >= 4.5:1');
-        assert(ratio('#164985', '#dfecfb') >= 4.5, 'info badge harus >= 4.5:1');
-        assert(ratio('#5c6b5e', '#ffffff') >= 3.0, 'line-strong vs card harus >= 3.0:1');
-        assert(ratio('#b45309', '#ffffff') >= 3.0, 'chart suhu vs card harus >= 3.0:1');
-        assert(ratio('#1d5fa7', '#ffffff') >= 3.0, 'chart udara vs card harus >= 3.0:1');
+        assert(ratio('#f1f5f9', '#090d16') >= 4.5, 'ink vs bg harus >= 4.5:1');
+        assert(ratio('#f1f5f9', '#111827') >= 4.5, 'ink vs card harus >= 4.5:1');
+        assert(ratio('#9fb0c7', '#111827') >= 4.5, 'muted vs card harus >= 4.5:1');
+        assert(ratio('#9fb0c7', '#0d1422') >= 4.5, 'muted vs surface-sub harus >= 4.5:1');
+        assert(ratio('#04130d', '#10b981') >= 4.5, 'accent-ink vs accent harus >= 4.5:1');
+        assert(ratio('#38bdf8', '#111827') >= 4.5, 'blue accent text vs card harus >= 4.5:1');
+        assert(ratio('#4ade80', '#0c2922') >= 4.5, 'ok badge harus >= 4.5:1');
+        assert(ratio('#fcd34d', '#2b210d') >= 4.5, 'warn badge harus >= 4.5:1');
+        assert(ratio('#fda4af', '#2d121d') >= 4.5, 'err badge harus >= 4.5:1');
+        assert(ratio('#7dd3fc', '#0e243d') >= 4.5, 'info badge harus >= 4.5:1');
+        assert(ratio('#cbd5e1', '#182234') >= 4.5, 'muted badge harus >= 4.5:1');
+        assert(ratio('#647894', '#111827') >= 3.0, 'line-strong vs card harus >= 3.0:1');
+        assert(ratio('#f59e0b', '#111827') >= 3.0, 'chart suhu vs card harus >= 3.0:1');
+        assert(ratio('#38bdf8', '#111827') >= 3.0, 'chart udara vs card harus >= 3.0:1');
+        // Verifikasi 5 warna legenda kondisi daun >= 3.0:1 di atas surface-sub (#0d1422)
+        ['#22c55e', '#eab308', '#c27838', '#ef4444', '#38bdf8'].forEach(sw => {
+            assert(ratio(sw, '#0d1422') >= 3.0, `swatch legenda ${sw} vs surface-sub harus >= 3.0:1`);
+        });
     });
 
     console.log('\n== Integrasi Runtime DOM & Navigasi 5 Menu (app.js) ==');
@@ -629,7 +638,7 @@ function rec(dayIdx, width, extra) {
         elements.logZone.value = 'all';
         elements.logRange.value = '0';
         elements.logAgg.value = '0';
-        elements.detPxPerCm.value = '10';
+        elements.detPxPerCm.value = '40';
 
         let copiedText = '';
         const domWin = makeSandbox();
@@ -712,18 +721,26 @@ function rec(dayIdx, width, extra) {
         eq(elements['p-kamera'].hidden, false);
         eq(elements['p-dashboard'].hidden, true);
         eq(elements.detStatusBadge.textContent, 'Siap');
-        eq(elements.detMetricStrip.children.length, 4);
-        eq(elements.detProbList.children.length, 4);
+        eq(w.LettuceDetector.getCalibrationPxPerCm(), 40, 'kalibrasi default harus 40 px/cm');
+        eq(elements.detProbList.children.length, 3, 'diagram batang vertikal harus memiliki tepat 3 kolom fase');
+        eq(elements.detProbList.children[0].children[3].textContent, '1–20 HST');
+        eq(elements.detProbList.children[1].children[3].textContent, '21–35 HST');
+        eq(elements.detProbList.children[2].children[3].textContent, '36–42 HST');
+        eq(elements.detWidthCmBig.textContent, '-- cm');
+        assert(elements.detWidthFormula.textContent.includes('÷ 40 px/cm ='), 'rumus lebar awal harus menampilkan ÷ 40 px/cm =');
         eq(elements.detReset.disabled, true);
-        eq(elements.camAnalyzeSnap.disabled, true);
+        eq(elements.detFromCam.disabled, true);
         // Uji kalibrasi px/cm dinamis & transparan
-        elements.detPxPerCm.value = '12.5';
+        elements.detPxPerCm.value = '25';
         elements.detPxPerCm.dispatch('input');
-        assert(elements.detCalibNote.textContent.includes('12.5 px/cm'), 'catatan kalibrasi harus mencerminkan 12.5 px/cm');
+        assert(elements.detCalibNote.textContent.includes('25 px/cm'), 'catatan kalibrasi harus mencerminkan 25 px/cm');
+        assert(elements.detWidthFormula.textContent.includes('÷ 25 px/cm ='), 'rumus lebar harus memperbarui kalibrasi ke 25 px/cm');
+        elements.detPxPerCm.value = '40';
+        elements.detPxPerCm.dispatch('input');
         assert(elements.camLanInfo.textContent.includes('HTTP LAN'), 'info portal harus menyebut HTTP LAN');
         assert(!elements.camLanInfo.textContent.includes('Colab'), 'info portal tidak boleh memuat referensi Colab');
 
-        // Uji segmentasi ExG nyata (selada vs non-selada vs gelap) lewat LettuceDetector
+        // Uji segmentasi ExG nyata + peta 5 warna kondisi daun (sehat, kuning, nekrosis, bercak gelap, lubang)
         const makeRgba = (wPx, hPx, fn) => {
             const buf = new Uint8ClampedArray(wPx * hPx * 4);
             for (let y = 0; y < hPx; y++) {
@@ -736,12 +753,26 @@ function rec(dayIdx, width, extra) {
             return buf;
         };
         const segLettuce = w.LettuceDetector.segmentLettuceLeaf(
-            makeRgba(120, 90, (x, y) => (x >= 25 && x <= 95 && y >= 20 && y <= 70 ? [52, 168, 48] : [96, 78, 60])),
+            makeRgba(120, 90, (x, y) => {
+                if (x >= 25 && x <= 95 && y >= 20 && y <= 70) {
+                    if (x >= 35 && x <= 42 && y >= 30 && y <= 38) return [215, 195, 45];  // Kuning menguning
+                    if (x >= 50 && x <= 57 && y >= 30 && y <= 38) return [155, 96, 48];   // Cokelat nekrosis
+                    if (x >= 65 && x <= 72 && y >= 30 && y <= 38) return [150, 36, 36];   // Merah bercak gelap
+                    if (x >= 50 && x <= 58 && y >= 48 && y <= 56) return [70, 76, 86];    // Biru lubang internal
+                    return [52, 168, 48];                                                 // Hijau sehat
+                }
+                return [96, 78, 60];
+            }),
             120, 90, 240, 180
         );
         eq(segLettuce.isLettuce, true, 'citra daun selada hijau harus lolos validasi ExG');
         assert(segLettuce.greenIndexPct > 20, 'indeks hijau daun harus > 20%: ' + segLettuce.greenIndexPct);
         assert(segLettuce.leafWidthPx >= 130, 'lebar daun terskala harus >= 130px: ' + segLettuce.leafWidthPx);
+        assert(segLettuce.conditionCounts.healthy > 0, 'harus mendeteksi piksel hijau sehat');
+        assert(segLettuce.conditionCounts.yellow > 0, 'harus mendeteksi piksel kuning menguning');
+        assert(segLettuce.conditionCounts.necrosis > 0, 'harus mendeteksi piksel cokelat nekrosis');
+        assert(segLettuce.conditionCounts.spot > 0, 'harus mendeteksi piksel merah bercak gelap');
+        assert(segLettuce.conditionCounts.hole > 0, 'harus mendeteksi piksel biru lubang internal');
 
         const segNonLettuce = w.LettuceDetector.segmentLettuceLeaf(
             makeRgba(120, 90, () => [180, 130, 118]),
@@ -923,9 +954,12 @@ function rec(dayIdx, width, extra) {
         ['btnCnnReloadModel', 'btnCnnValidateModel', 'cnnModelFilesInput', 'dsDropzone', 'dsBtnUpload', 'dsStatBar', 'galSearch', 'id="gallery"'].forEach(removed => {
             assert(!html.includes(removed), 'elemen lama harus sudah dihapus dari index.html: ' + removed);
         });
-        ['detDropzone', 'detFileInput', 'detOrigImg', 'detSegCanvas', 'detPxPerCm', 'detMetricStrip', 'detProbList', 'detReset', 'camAnalyzeSnap'].forEach(reqId => {
+        ['detDropzone', 'detFileInput', 'detFileMeta', 'detFileName', 'detFileSize', 'detOrigImg', 'detSegCanvas', 'detLegend', 'detFromCam', 'detReset', 'detPxPerCm', 'detSpeciesCard', 'detSpeciesName', 'detWidthCard', 'detIdealBadge', 'detWidthCmBig', 'detWidthFormula', 'detCycleBadge', 'detProbList'].forEach(reqId => {
             assert(html.includes(reqId), 'elemen deteksi baru wajib ada di index.html: ' + reqId);
         });
+        assert(html.includes('Ideal 15 cm'), 'kartu lebar daun wajib memuat label Ideal 15 cm');
+        assert(html.includes('Siklus 42 HST'), 'diagram probabilitas wajib memuat label Siklus 42 HST');
+        assert(html.includes('value="40"'), 'kalibrasi default #detPxPerCm wajib 40 px/cm');
 
         const tfjsJsonPath = path.join(root, 'models/tfjs/model.json');
         assert(fs.existsSync(tfjsJsonPath), 'models/tfjs/model.json wajib ada');
@@ -1021,17 +1055,17 @@ function rec(dayIdx, width, extra) {
         assert(ans.includes('50–70%'), 'jawaban AI harus memuat rentang konfigurasi 50–70%: ' + ans);
     });
 
-    await test('kepatuhan UI/UX & aksesibilitas: bebas em dash, color-scheme light, target 44px, reduced-motion, forced-colors', () => {
+    await test('kepatuhan UI/UX & aksesibilitas: bebas em dash, color-scheme dark, target 44px, reduced-motion, forced-colors', () => {
         const css = read('css/app.css');
         const aiJs = read('js/ai-assistant.js');
         assert(!html.includes('—'), 'index.html tidak boleh mengandung em dash');
         assert(!appJs.includes('—'), 'js/app.js tidak boleh mengandung em dash');
         assert(!aiJs.includes('—'), 'js/ai-assistant.js tidak boleh mengandung em dash');
-        assert(html.includes('<meta name="color-scheme" content="light">'), 'meta color-scheme harus light');
+        assert(html.includes('<meta name="color-scheme" content="dark">'), 'meta color-scheme harus dark');
         assert(html.includes('class="skip-link visually-hidden"'), 'harus ada skip link');
         assert(html.includes('<th scope="col">'), 'header tabel wajib memakai scope="col"');
         assert(html.includes('id="histTableWrap" tabindex="0" role="region"'), 'kontainer tabel History wajib scrollable aksesibel');
-        assert(css.includes('color-scheme: light;'), 'CSS :root wajib menyetel color-scheme: light');
+        assert(css.includes('color-scheme: dark;'), 'CSS :root wajib menyetel color-scheme: dark');
         assert(css.includes('--line-strong:'), 'CSS wajib menyediakan border kontras --line-strong');
         assert(css.includes('min-height: 44px;'), 'target sentuh kontrol wajib >= 44px');
         assert(css.includes('@media (prefers-reduced-motion: reduce)'), 'CSS wajib menghormati prefers-reduced-motion');
